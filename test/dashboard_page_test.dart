@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +13,8 @@ import 'package:fungi_app/ui/pages/home/dashboard_page.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
+
+import 'test_storage.dart';
 
 class _TestController extends FungiController {
   // Do not start the native daemon or desktop services under flutter_test.
@@ -96,19 +97,7 @@ class _TestController extends FungiController {
 }
 
 void main() {
-  late Directory folder;
-  setUpAll(() async {
-    folder = await Directory.systemTemp.createTemp('fungi-dashboard');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('plugins.flutter.io/path_provider'),
-          (call) async => folder.path,
-        );
-    await GetStorage.init();
-  });
-  tearDownAll(() async {
-    await folder.delete(recursive: true);
-  });
+  setUpAll(() => setUpTestStorage('fungi-dashboard'));
 
   testWidgets(
     'dashboard joins snapshots per peer and rebinds selected actions',

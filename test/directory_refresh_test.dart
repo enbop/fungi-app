@@ -13,6 +13,8 @@ import 'package:fungi_app/src/grpc/generated/fungi_daemon.pbgrpc.dart';
 import 'package:grpc/grpc.dart' as grpc;
 import 'package:fungi_app/ui/utils/daemon_client.dart';
 
+import 'test_storage.dart';
+
 /// Count actual HTTP/2 connections, not client wrappers sharing one socket.
 class _Server extends grpc.Server {
   _Server(_Daemon daemon) : super.create(services: [daemon]);
@@ -186,16 +188,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory folder;
   setUpAll(() async {
-    folder = await Directory.systemTemp.createTemp('fungi-directory-refresh');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('plugins.flutter.io/path_provider'),
-          (call) async => folder.path,
-        );
-    await GetStorage.init();
-  });
-  tearDownAll(() async {
-    await folder.delete(recursive: true);
+    folder = await setUpTestStorage('fungi-directory-refresh');
   });
 
   late _Daemon daemon;
