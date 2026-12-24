@@ -1,11 +1,25 @@
 name: "Android Release"
 
 on:
+  workflow_call:
+    secrets:
+      ANDROID_UPLOAD_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      ANDROID_KEY_PASSWORD:
+        required: true
+      ANDROID_KEY_ALIAS:
+        required: true
   workflow_dispatch:
   push:
     tags:
       - "v*"
       - "nightly"
+
+# Serialize writes to the same nightly assets across all entry points.
+concurrency:
+  group: release-android-${{ github.event_name == 'push' && github.ref != 'refs/tags/nightly' && github.run_id || 'nightly' }}
 
 jobs:
   android_release_build_and_publish:
@@ -15,13 +29,23 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'issue_comment' && github.sha || '' }}
+
+      - name: Verify authorized master checkout
+        if: github.event_name == 'issue_comment'
+        shell: bash
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
 
       - name: Resolve Fungi Artifact Source
         id: fungi_version
         shell: bash
         run: |
           FUNGI_VERSION=$(cat FUNGI_VERSION | tr -d '[:space:]')
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref_name }}" = "nightly" ]; then
+          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
             FUNGI_RELEASE_TAG="nightly"
             DIST_CHANNEL="nightly"
           else
@@ -109,12 +133,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "${{ github.ref_name }}" = "nightly" ]; then
+          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
             RELEASE_TAG="nightly"
           else
-            RELEASE_TAG="${{ github.ref_name }}"
+            RELEASE_TAG="$GITHUB_REF_NAME"
           fi
           
           if [ -f fungi-app-android-aarch64.apk ]; then
-            gh release upload -R ${{ github.repository }} --clobber $RELEASE_TAG fungi-app-android-aarch64.apk
+            gh release upload -R ${{ github.repository }} --clobber "$RELEASE_TAG" fungi-app-android-aarch64.apk
           fi
