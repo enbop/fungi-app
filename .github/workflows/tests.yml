@@ -61,6 +61,15 @@ jobs:
           & (Join-Path $protocBin 'protoc.exe') --version
         shell: powershell
 
+      - name: Ensure unzip is available to Flutter on Windows
+        if: matrix.target == 'windows'
+        shell: bash
+        run: |
+          if ! command -v unzip >/dev/null; then
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+          fi
+          unzip -v
+
       - name: Setup Flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
