@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
+import 'package:fungi_app/ui/widgets/workspace_clipboard.dart';
 import 'package:fungi_app/app/build_info.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/app/controllers/log_viewer_controller.dart';
+import 'package:fungi_app/ui/pages/home/directory_devices.dart';
 import 'package:fungi_app/ui/pages/settings/relay_settings_dialog.dart';
 import 'package:fungi_app/ui/pages/settings/log_viewer_dialog.dart';
 import 'package:get/get.dart';
@@ -119,6 +120,12 @@ class Settings extends GetView<FungiController> {
           SettingsSection(
             title: Text('Network'),
             tiles: <SettingsTile>[
+              SettingsTile.navigation(
+                leading: const Icon(Icons.shield_outlined),
+                title: const Text('Trusted devices'),
+                onPressed: (context) =>
+                    DirectoryDevices(controller).showTrustList(context),
+              ),
               SettingsTile.navigation(
                 leading: Icon(Icons.hub),
                 title: Text('Relay Configuration'),
@@ -271,10 +278,12 @@ class Settings extends GetView<FungiController> {
         content: SelectableText(details),
         actions: [
           TextButton(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: details));
-              SmartDialog.showToast('Version details copied to clipboard');
-            },
+            onPressed: () => WorkspaceClipboard.begin().write(
+              context,
+              details,
+              'Version details copied to clipboard',
+              feedback: (message) => SmartDialog.showToast(message),
+            ),
             child: const Text('Copy'),
           ),
           TextButton(
@@ -426,10 +435,12 @@ class _PathLocationSection extends StatelessWidget {
                 tooltip: 'Copy',
                 visualDensity: VisualDensity.compact,
                 onPressed: hasValue
-                    ? () {
-                        Clipboard.setData(ClipboardData(text: value));
-                        SmartDialog.showToast('Path copied to clipboard');
-                      }
+                    ? () => WorkspaceClipboard.begin().write(
+                        context,
+                        value,
+                        'Path copied to clipboard',
+                        feedback: (message) => SmartDialog.showToast(message),
+                      )
                     : null,
                 icon: const Icon(Icons.copy_all, size: 18),
               ),

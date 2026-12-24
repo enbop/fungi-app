@@ -152,6 +152,7 @@ class RemoteServiceListEntryView {
     required this.running,
     required this.serviceId,
     required this.accessAttached,
+    this.unconfirmed = false,
     required this.iconUrl,
     required this.remoteEndpoints,
     required this.localAccessEndpoints,
@@ -167,6 +168,7 @@ class RemoteServiceListEntryView {
   final bool running;
   final String? serviceId;
   final bool accessAttached;
+  final bool unconfirmed;
   final String? iconUrl;
   final List<RemoteServiceEndpointView> remoteEndpoints;
   final List<ServiceAccessEndpointView> localAccessEndpoints;
@@ -218,6 +220,26 @@ class RemoteServiceListEntryView {
       ),
     );
   }
+
+  RemoteServiceListEntryView withAccess(
+    List<ServiceAccessEndpointView> endpoints, {
+    bool unconfirmed = false,
+  }) => RemoteServiceListEntryView(
+    displayName: displayName,
+    serviceName: serviceName,
+    runtime: runtime,
+    transportKind: transportKind,
+    usageKind: usageKind,
+    usagePath: usagePath,
+    state: state,
+    running: running,
+    serviceId: serviceId,
+    accessAttached: !unconfirmed && endpoints.isNotEmpty,
+    unconfirmed: unconfirmed && endpoints.isNotEmpty,
+    iconUrl: iconUrl,
+    remoteEndpoints: remoteEndpoints,
+    localAccessEndpoints: endpoints,
+  );
 
   bool get isWeb => usageKind == 'web';
 

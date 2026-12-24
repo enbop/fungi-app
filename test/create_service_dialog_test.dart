@@ -150,16 +150,11 @@ class RefreshTrackingController extends FungiController {
   }
 
   @override
-  Future<void> refreshAvailableServicesData({
+  Future<void> refreshPeerDeviceServicesData({
     String? peerId,
     bool cached = false,
-    bool showLoading = true,
   }) async {
-    await super.refreshAvailableServicesData(
-      peerId: peerId,
-      cached: cached,
-      showLoading: showLoading,
-    );
+    await super.refreshPeerDeviceServicesData(peerId: peerId, cached: cached);
     if (!cached) refreshFinished.complete();
   }
 }
@@ -284,7 +279,10 @@ void main() {
     }
   }
 
-  Future<void> openDialog(WidgetTester tester) async {
+  Future<void> openDialog(
+    WidgetTester tester, {
+    DeviceInfo? initialPeer,
+  }) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -294,7 +292,8 @@ void main() {
         home: Scaffold(
           body: Builder(
             builder: (context) => TextButton(
-              onPressed: () => showCreateServiceDialog(context),
+              onPressed: () =>
+                  showCreateServiceDialog(context, initialPeer: initialPeer),
               child: const Text('Open'),
             ),
           ),
@@ -379,4 +378,36 @@ void main() {
     expect(controller.requestedStart, isFalse);
     expect(controller.applyCount, 1);
   });
+
+  for (final changed in [false, true]) {
+    testWidgets(
+      'directory target with optional Start, session change = $changed',
+      (tester) async {
+        final peer = DeviceInfo(peerId: 'peer-7', name: 'Desk');
+        controller.addressBook.addAll([
+          DeviceInfo(peerId: 'other', name: 'Other'),
+          peer,
+        ]);
+        await openDialog(tester, initialPeer: peer);
+        await tester.tap(find.widgetWithText(ChoiceChip, 'Recipe'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(CheckboxListTile));
+        await tester.pumpAndSettle();
+        if (changed) controller.peerId.value = 'different';
+        await tester.tap(find.widgetWithText(FilledButton, 'Apply & Start'));
+        await tester.pumpAndSettle();
+        if (changed) {
+          expect(controller.applyCount, 0);
+          expect(
+            find.text('Daemon changed. Reopen Apply Service.'),
+            findsOneWidget,
+          );
+        } else {
+          expect(controller.requestedPeer, 'peer-7');
+          expect(controller.requestedStart, isTrue);
+          expect(controller.applyCount, 1);
+        }
+      },
+    );
+  }
 }
