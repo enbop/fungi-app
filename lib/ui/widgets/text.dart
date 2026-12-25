@@ -18,10 +18,17 @@ class TruncatedId extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Tooltip(
-          message: id,
-          waitDuration: const Duration(milliseconds: 500),
-          child: Text(truncatedId, style: style),
+        Flexible(
+          child: Tooltip(
+            message: id,
+            waitDuration: const Duration(milliseconds: 500),
+            child: Text(
+              truncatedId,
+              style: style,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
         ),
         const SizedBox(width: 4),
         Tooltip(

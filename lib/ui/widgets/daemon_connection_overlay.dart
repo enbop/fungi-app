@@ -24,7 +24,7 @@ class DaemonConnectionOverlay extends GetView<FungiController> {
             child: Center(
               child: Card(
                 margin: const EdgeInsets.all(32),
-                child: Padding(
+                child: SingleChildScrollView(
                   padding: const EdgeInsets.all(32),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -71,6 +71,11 @@ class DaemonConnectionOverlay extends GetView<FungiController> {
                             ),
                           ),
                         ),
+                        if (controller.canDisconnectDaemonSession)
+                          TextButton(
+                            onPressed: controller.disconnectDaemonSession,
+                            child: const Text('Disconnect'),
+                          ),
                       ],
                     ],
                   ),

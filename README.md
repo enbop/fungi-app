@@ -29,7 +29,7 @@ Fungi App currently tracks the `fungi` core release line directly.
 
 ## Upgrading services to 0.8
 
-The Services tab supports Wasmtime applications and existing host TCP services.
+The service directory supports Wasmtime applications and existing host TCP services.
 Docker container management is no longer supported. Manage host applications or
 containers separately and expose them through a TCP service.
 
@@ -89,6 +89,9 @@ For Android development builds with the stable artifacts, select the stable flav
 ```bash
 flutter run --flavor stable --dart-define=FUNGI_APP_CHANNEL=stable
 ```
+
+To preview the service directory with sample data and no daemon, run
+`flutter run -d chrome -t lib/main_preview.dart`.
 
 ### Distribution Build
 

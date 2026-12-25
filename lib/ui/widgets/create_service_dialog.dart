@@ -125,15 +125,24 @@ Widget _buildRecipeDetailCard(BuildContext context, RecipeDetail detail) {
   );
 }
 
-Future<void> showCreateServiceDialog(BuildContext context) async {
+Future<void> showCreateServiceDialog(
+  BuildContext context, {
+  DeviceInfo? initialPeer,
+}) async {
   final controller = Get.find<FungiController>();
-  final devices = controller.addressBook.toList(growable: false);
+  final devices = initialPeer == null
+      ? controller.addressBook.toList(growable: false)
+      : <DeviceInfo>[initialPeer];
   final manifestPathController = TextEditingController();
   final serviceNameController = TextEditingController();
-  var target = _CreateServiceTarget.local;
+  var target = initialPeer == null
+      ? _CreateServiceTarget.local
+      : _CreateServiceTarget.remote;
   var source = _CreateServiceSource.manifest;
+  String? selectedPeerId =
+      initialPeer?.peerId ?? (devices.isNotEmpty ? devices.first.peerId : null);
   var startAfterApply = false;
-  String? selectedPeerId = devices.isNotEmpty ? devices.first.peerId : null;
+  final session = controller.sessionKey;
   final recipes = <RecipeSummary>[];
   String? selectedRecipeId;
   RecipeDetail? selectedRecipeDetail;
@@ -251,6 +260,12 @@ Future<void> showCreateServiceDialog(BuildContext context) async {
 
             Future<void> submit() async {
               if (isSubmitting) return;
+              if (controller.sessionKey != session) {
+                setState(
+                  () => errorMessage = 'Daemon changed. Reopen Apply Service.',
+                );
+                return;
+              }
               if (isRemote && selectedPeerId == null) {
                 setState(() => errorMessage = 'Choose a target device first');
                 return;
@@ -283,6 +298,13 @@ Future<void> showCreateServiceDialog(BuildContext context) async {
                     resolved.warnings,
                   );
                   if (!shouldContinue || !dialogContext.mounted) return;
+                  if (controller.sessionKey != session) {
+                    setState(
+                      () => errorMessage =
+                          'Daemon changed. Reopen Apply Service.',
+                    );
+                    return;
+                  }
                   result = isRemote
                       ? await controller.createRemoteServiceFromResolvedRecipe(
                           peerId: selectedPeerId!,
@@ -414,6 +436,13 @@ Future<void> showCreateServiceDialog(BuildContext context) async {
                         else
                           DropdownButtonFormField<String>(
                             initialValue: selectedPeerId,
+                            isExpanded: true,
+                            isDense: false,
+                            itemHeight: null,
+                            selectedItemBuilder: (_) => [
+                              for (final peer in devices)
+                                Text(_createServiceDeviceLabel(peer)),
+                            ],
                             decoration: const InputDecoration(
                               labelText: 'Target device',
                             ),
