@@ -65,6 +65,16 @@ class _TestController extends FungiController {
     return true;
   }
 
+  final detached = <String>[];
+  @override
+  Future<void> detachRemoteServiceAccess({
+    required String peerId,
+    required String serviceName,
+  }) async {
+    detached.add('$peerId::$serviceName');
+    forward(peerId, null);
+  }
+
   final removed = <String>[];
   final removal = Completer<void>();
   int connectionCount = 0;
@@ -290,6 +300,88 @@ void main() {
       expect(find.byKey(const ValueKey('local::next')), findsOneWidget);
     });
   }
+
+  for (final unconfirmed in [false, true]) {
+    testWidgets('disconnect offline peer locally (unconfirmed: $unconfirmed)', (
+      tester,
+    ) async {
+      final c = await home(tester, 1200);
+      if (unconfirmed) {
+        c.peerRemoteServices['second'] = [
+          RemoteServiceListEntryView.fromJson({
+            'service_name': 'cache',
+            'running': true,
+            'usage': {'kind': 'web', 'path': '/ready'},
+            'endpoints': [
+              {'protocol': 'tcp'},
+            ],
+          }),
+        ];
+      }
+      c.forward('second', 15432);
+      if (unconfirmed) {
+        final s = c.peerRemoteServices['second']!.single;
+        c.peerRemoteServices['second'] = [
+          s.withAccess(s.localAccessEndpoints, unconfirmed: true),
+        ];
+      }
+      c.peerConnections.clear();
+      await tester.pumpAndSettle();
+      await tap(tester, row);
+      expect(find.textContaining('Device offline'), findsOneWidget);
+      expect(find.textContaining('127.0.0.1:15432'), findsNothing);
+      final primary = find.ancestor(
+        of: find.text(unconfirmed ? 'Open' : 'Copy address'),
+        matching: find.bySubtype<FilledButton>(),
+      );
+      expect(tester.widget<FilledButton>(primary).onPressed, isNull);
+      expect(tester.widget<TextButton>(remove).onPressed, isNull);
+      expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Stop'))
+            .onPressed,
+        isNull,
+      );
+      final disconnect = find.widgetWithText(TextButton, 'Disconnect');
+      await tap(tester, disconnect);
+      expect(c.detached, isEmpty);
+      await tap(tester, find.widgetWithText(FilledButton, 'Disconnect'));
+      expect(c.detached, ['second::cache']);
+      expect(disconnect, findsNothing);
+      expect(c.connectionCount, 0);
+      expect(c.removed, isEmpty);
+    });
+  }
+
+  testWidgets(
+    'disconnect rechecks busy and local daemon state on confirmation',
+    (tester) async {
+      final c = await home(tester, 1200);
+      c.forward('second', 15432);
+      await tester.pumpAndSettle();
+      await tap(tester, row);
+      final disconnect = find.widgetWithText(TextButton, 'Disconnect');
+      final accept = find.widgetWithText(FilledButton, 'Disconnect');
+      await tap(tester, disconnect);
+      c.remoteServicePendingActions['second::cache'] = 'connect';
+      await tester.pumpAndSettle();
+      await tap(tester, accept);
+      expect(c.detached, isEmpty);
+      expect(tester.widget<TextButton>(disconnect).onPressed, isNull);
+      c.remoteServicePendingActions.clear();
+      await tester.pumpAndSettle();
+      await tap(tester, disconnect);
+      c.daemonConnectionState.value = DaemonConnectionState.failed;
+      await tester.pumpAndSettle();
+      await tap(tester, accept);
+      expect(c.detached, isEmpty);
+      c.daemonConnectionState.value = DaemonConnectionState.connected;
+      await tester.pumpAndSettle();
+      await tap(tester, disconnect);
+      await tap(tester, accept);
+      expect(c.detached, ['second::cache']);
+    },
+  );
 
   testWidgets(
     'a stale confirmation does not affect a device that went offline',

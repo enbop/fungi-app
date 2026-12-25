@@ -88,11 +88,19 @@ class _Daemon extends FungiDaemonServiceBase {
   ) async => ConfigFilePathResponse(configFilePath: config);
 
   bool connected = false;
+  String snapshotError = '';
+  bool failSecondPeer = false;
+  int snapshots = 0;
   @override
   Future<DeviceInfoListResponse> listDevices(
     grpc.ServiceCall call,
     Empty request,
-  ) async => DeviceInfoListResponse(devices: [DeviceInfo(peerId: 'a')]);
+  ) async => DeviceInfoListResponse(
+    devices: [
+      DeviceInfo(peerId: 'a'),
+      if (failSecondPeer) DeviceInfo(peerId: 'b'),
+    ],
+  );
 
   @override
   Future<ListConnectionsResponse> listConnections(
@@ -158,12 +166,18 @@ class _Daemon extends FungiDaemonServiceBase {
     grpc.ServiceCall call,
     DeviceServiceSnapshotRequest request,
   ) async {
+    snapshots++;
+    if (failSecondPeer && request.deviceId == 'b') {
+      throw grpc.GrpcError.deadlineExceeded('peer unreachable');
+    }
     final delay = !cold && !blocked.isCompleted;
     if (delay) {
       blocked.complete();
       await release.future;
     }
     return DeviceServiceSnapshotResponse(
+      error: snapshotError,
+      source: snapshotError.isEmpty ? 'live' : 'cache',
       snapshotJson: jsonEncode({
         'services': [
           if (!cold || request.refresh)
@@ -341,6 +355,55 @@ void main() {
     expect(controller.addressBook, hasLength(2));
     expect(controller.daemonConnectionState.value.isConnected, isTrue);
   });
+
+  test(
+    'remote retry replaces stale managed state and access together',
+    () async {
+      bindExternal();
+      controller.addressBook.removeLast();
+      daemon.snapshotError = 'offline';
+      daemon.release.complete();
+      await controller.refreshPeerDeviceServicesData();
+      expect(controller.deviceServicesForPeer('a').single.running, isFalse);
+      expect(controller.peerDeviceServicesError('a'), isNotEmpty);
+      expect(controller.availableServicesError.value, isNotEmpty);
+
+      daemon.snapshotError = '';
+      daemon.connected = true;
+      await controller.retryRemoteServices();
+      expect(controller.deviceServicesForPeer('a').single.running, isTrue);
+      expect(controller.remoteServiceForPeer('a', 'cache')!.canConnect, isTrue);
+      expect(controller.peerDeviceServicesError('a'), isEmpty);
+      expect(controller.availableServicesError.value, isEmpty);
+      expect(controller.connectionsForPeer('a'), hasLength(1));
+      expect(daemon.snapshots, 2);
+      expect(daemon.attaches, 0);
+    },
+  );
+
+  test(
+    'overlapping retries retain another peer’s error and reject late state',
+    () async {
+      bindExternal();
+      daemon.failSecondPeer = true;
+      final first = controller.retryRemoteServices();
+      await daemon.blocked.future.timeout(const Duration(seconds: 2));
+      daemon.connected = true;
+      await controller.retryRemoteServices();
+      daemon.release.complete();
+      await first;
+      expect(controller.deviceServicesForPeer('a').single.running, isTrue);
+      expect(controller.remoteServiceForPeer('a', 'cache')!.running, isTrue);
+      expect(controller.connectionsForPeer('a'), hasLength(1));
+      expect(controller.peerDeviceServicesError('a'), isEmpty);
+      expect(controller.peerDeviceServicesError('b'), isNotEmpty);
+      expect(controller.availableServicesError.value, isNotEmpty);
+      expect(daemon.attaches, 0);
+      daemon.failSecondPeer = false;
+      await controller.retryRemoteServices();
+      expect(controller.availableServicesError.value, isEmpty);
+    },
+  );
 
   test('remote retry reads actual connections after the snapshot', () async {
     bindExternal();

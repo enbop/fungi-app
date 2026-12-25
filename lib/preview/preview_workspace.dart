@@ -63,6 +63,13 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
         .toList();
 
     nextPort = 15432;
+    if (scenario == Scenario.offline) {
+      // A local TCP listener can outlive its peer connection.
+      final listener = services
+          .where((s) => !s.device.online && s.running && s.kind == 'TCP')
+          .firstOrNull;
+      if (listener != null) listener.localPort = nextPort++;
+    }
   }
 
   Future<DirectoryService?> apply(DirectoryDevice? scope) async {
@@ -123,7 +130,7 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
           online && s.running && !web && localAddress == null && s.port != null
           ? () => setState(() => s.localPort = nextPort++)
           : null,
-      onDisconnect: online && connected
+      onDisconnect: !session.offline && connected
           ? () => setState(() => s.localPort = null)
           : null,
       onStop: online && s.running

@@ -244,7 +244,8 @@ class DashboardPage extends GetView<FungiController> {
           ? () => controller.confirmAccessForCopy(peerId, name)
           : null,
       onDisconnect:
-          canControl &&
+          controller.daemonConnectionState.value.isConnected &&
+              canControl &&
               remote != null &&
               (remote.accessAttached || remote.unconfirmed)
           ? () => controller.detachRemoteServiceAccess(

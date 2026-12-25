@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fungi_app/main_preview.dart';
+import 'package:fungi_app/preview/local_session.dart';
 import 'package:fungi_app/preview/sample_network.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
 
@@ -213,6 +214,31 @@ void main() {
     await tester.tap(find.text('Apply to device'));
     await tester.pumpAndSettle();
     expect(find.text('cache@home-server'), findsOneWidget);
+  });
+
+  testWidgets('offline preview only disconnects with a healthy local daemon', (
+    tester,
+  ) async {
+    final session = PreviewSession();
+    addTearDown(session.dispose);
+    await tester.pumpWidget(
+      FungiPreview(scenario: Scenario.offline, session: session),
+    );
+    await tester.tap(find.text('Archive Share').last);
+    await tester.pumpAndSettle();
+    final disconnect = find.widgetWithText(TextButton, 'Disconnect');
+    expect(disconnect, findsOneWidget);
+    session.set(LocalState.offline);
+    await tester.pumpAndSettle();
+    expect(disconnect, findsNothing);
+    session.set(LocalState.online);
+    await tester.pumpAndSettle();
+    await tester.tap(disconnect);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Disconnect'));
+    await tester.pumpAndSettle();
+    expect(disconnect, findsNothing);
+    expect(find.textContaining('Device offline'), findsOneWidget);
   });
 
   testWidgets('phone device picker, offline detail and back keep scope', (

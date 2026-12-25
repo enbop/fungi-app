@@ -1337,7 +1337,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     if (confirming ||
         quickBusy.contains(service.id) ||
         service.busy ||
-        !service.device.online) {
+        !action.availableFor(service)) {
       return;
     }
     final route = RawDialogRoute<bool>(
@@ -1380,7 +1380,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     final latest = services.where((item) => item.id == service.id).firstOrNull;
     if (latest == null ||
         latest.busy ||
-        !latest.device.online ||
+        !action.availableFor(latest) ||
         latest.device.peer != service.device.peer ||
         latest.running != service.running ||
         quickBusy.contains(service.id)) {
@@ -1626,7 +1626,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                     tapTargetSize: MaterialTapTargetSize.padded,
                     visualDensity: VisualDensity.standard,
                   ),
-                  onPressed: busy || offline ? null : () => manage(s, item),
+                  onPressed: busy || !item.availableFor(s)
+                      ? null
+                      : () => manage(s, item),
                   child: Text(item.label),
                 ),
             ],
@@ -1660,6 +1662,10 @@ enum _ManagementAction {
 
   const _ManagementAction(this.label, this.note);
   final String label, note;
+
+  // Disconnect closes the local listener even if the peer is unreachable.
+  bool availableFor(DirectoryService service) =>
+      this == disconnect ? service.onDisconnect != null : service.device.online;
 }
 
 extension on ServiceQuickAction {
