@@ -210,12 +210,27 @@ def snapshot():
     return dict(source, binaries=binaries, version=version)
 
 
+def stable_notes(version):
+    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    heading = re.compile(r"\[" + re.escape(version) + r"\](?: - \d{4}-\d{2}-\d{2})?[ \t]*")
+    matches = []
+    for section in re.split(r"^##[ \t]+", changelog, flags=re.M)[1:]:
+        title, _, body = section.partition("\n")
+        if heading.fullmatch(title):
+            matches.append(body.strip("\n"))
+    require(len(matches) == 1 and matches[0].strip(), f"Expected one nonempty CHANGELOG.md section for {version}")
+    return matches[0] + "\n"
+
+
 def plan():
     comment = authorize()
     version, = re.findall(r"^version: (.+)$", Path("pubspec.yaml").read_text(), re.M)
     require(re.fullmatch(VERSION + r"\+[1-9][0-9]*", version), "Expected App version X.Y.Z+N")
-    return dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
+    data = dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
                 channel=CHANNEL, version=version)
+    if CHANNEL == "stable":
+        data["notes_digest"] = digest(stable_notes(version).encode())
+    return data
 
 
 def context():
@@ -401,14 +416,17 @@ def publish_stable(data, files):
     def check_release(current, draft):
         require(current["id"] == created["id"] and current["tag_name"] == tag
                 and current["draft"] is draft and current["prerelease"] is False, "Stable release changed")
+        require(current["body"] == notes, "Stable release notes changed")
 
     available(data["version"])
     require(context() == data, "Release inputs changed")
+    notes = stable_notes(data["version"])
+    require(digest(notes.encode()) == data["notes_digest"], "Changelog changed")
     # Reserve once. Leave the tag and any draft for manual recovery on failure.
     write("git/refs", {"ref": ref, "sha": SHA})
     check_tag()
     created = write("releases", {"tag_name": tag, "target_commitish": SHA, "name": tag,
-                                 "draft": True, "generate_release_notes": True})
+                                 "draft": True, "body": notes})
     check_release(created, True)
     require(not created["assets"], "Expected an empty draft")
     path = f"releases/{int(created['id'])}"

@@ -474,7 +474,11 @@ class StablePublishTests(unittest.TestCase):
             data = name.encode()
             path.write_bytes(data)
             self.files[name] = dict(path=str(path), digest=a.digest(data), size=len(data))
-        self.data = dict(version="1.2.3+9")
+        self.notes = "### Changed\n\n- [更新](https://example.org)  \n  **Details**\n"
+        self.changelog = ("## [1.2.3+90] - 2026-02-01\n\nLater\n\n"
+                          "## [1.2.3+9] - 2026-01-01\n\n" + self.notes + "\n## [1.2.3+8]\n\nEarlier\n")
+        self.enterContext(patch.object(Path, "read_text", return_value=self.changelog))
+        self.data = dict(version="1.2.3+9", notes_digest=a.digest(self.notes.encode()))
         self.refs = []
         self.first = []
         self.second = []
@@ -494,7 +498,8 @@ class StablePublishTests(unittest.TestCase):
             self.refs.append(self.ref)
         elif path == "releases":
             self.assertEqual(body, dict(tag_name="v1.2.3+9", target_commitish=n.SHA, name="v1.2.3+9",
-                                        draft=True, generate_release_notes=True))
+                                        draft=True, body=self.notes))
+            self.draft["body"] = body["body"]
             self.first.append(self.draft)
             return self.draft.copy()
         elif path.startswith("releases/12/assets?name="):
@@ -505,6 +510,50 @@ class StablePublishTests(unittest.TestCase):
             self.assertEqual(len(self.draft["assets"]), 5)
             self.draft.update(body)
             return self.draft.copy()
+
+    def test_plan_pins_only_stable_notes(self):
+        with patch.object(n, "authorize", return_value=9), patch.object(Path, "read_text", side_effect=[
+                "version: 1.2.3+9", self.changelog, "version: 1.2.3+9"]):
+            with patch.object(n, "CHANNEL", "stable"):
+                self.assertEqual(n.plan()["notes_digest"], self.data["notes_digest"])
+            with patch.object(n, "CHANNEL", "nightly"):
+                self.assertNotIn("notes_digest", n.plan())
+
+    def test_invalid_section_blocks_plan_and_writes(self):
+        for text in ("## [1.2.3+90]\nWrong build", self.changelog * 2, "## [1.2.3+9]\n \n## [1.2.3+8]\nEarlier"):
+            with self.subTest(text=text), patch.object(n, "CHANNEL", "stable"), patch.object(n, "authorize"), \
+                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", text, text]):
+                with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
+                    n.plan()
+                with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
+                    n.publish_stable(self.data, self.files)
+        with patch.object(Path, "read_text", return_value="## [1.2.3+9]\nChanged"), \
+                self.assertRaisesRegex(ValueError, "Changelog changed"):
+            n.publish_stable(self.data, self.files)
+        self.writer.assert_not_called()
+
+    def test_edited_draft_notes_block_publication(self):
+        def upload(path, body, method="POST"):
+            result = self.write(path, body, method)
+            if isinstance(body, bytes):
+                self.draft["body"] = "Edited"
+            return result
+
+        self.writer.side_effect = upload
+        with self.assertRaisesRegex(ValueError, "release notes changed"):
+            n.publish_stable(self.data, self.files)
+        self.assertEqual(self.writer.call_count, 7)
+        self.assertTrue(self.draft["draft"])
+
+    def test_changed_published_notes_fail_verification(self):
+        def publish(path, body, method="POST"):
+            result = self.write(path, body, method)
+            return dict(result, body="Edited") if method == "PATCH" else result
+
+        self.writer.side_effect = publish
+        with self.assertRaisesRegex(ValueError, "release notes changed"):
+            n.publish_stable(self.data, self.files)
+        self.assertEqual(self.writer.call_count, 8)
 
     def test_publish_once(self):
         n.publish_stable(self.data, self.files)
