@@ -532,6 +532,24 @@ class StablePublishTests(unittest.TestCase):
             n.publish_stable(self.data, self.files)
         self.writer.assert_not_called()
 
+    def test_fenced_version_heading_cannot_authorize_writes(self):
+        for fence in ("```", "~~~"):
+            text = f"{fence}markdown\n## [1.2.3+9]\nExample\n{fence}\n"
+            with self.subTest(fence=fence), patch.object(n, "CHANNEL", "stable"), patch.object(n, "authorize"), \
+                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", text, text]):
+                with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
+                    n.plan()
+                with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
+                    n.publish_stable(self.data, self.files)
+        self.writer.assert_not_called()
+
+    def test_fenced_shell_comment_preserves_entire_section(self):
+        for fence in ("````", "~~~~"):
+            body = f"  {fence}sh\n{fence[:3]}\n## Configuration\necho ok\n{fence}{fence[0]}\n\nMore notes\n"
+            text = f"## [1.2.3+9]\n\n{body}\n## [1.2.3+8]\nEarlier\n"
+            with self.subTest(fence=fence), patch.object(Path, "read_text", return_value=text):
+                self.assertEqual(n.stable_notes("1.2.3+9"), body)
+
     def test_edited_draft_notes_block_publication(self):
         def upload(path, body, method="POST"):
             result = self.write(path, body, method)

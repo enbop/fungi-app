@@ -213,13 +213,26 @@ def snapshot():
 def stable_notes(version):
     changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
     heading = re.compile(r"\[" + re.escape(version) + r"\](?: - \d{4}-\d{2}-\d{2})?[ \t]*")
+    fence = None
+    collecting = False
     matches = []
-    for section in re.split(r"^##[ \t]+", changelog, flags=re.M)[1:]:
-        title, _, body = section.partition("\n")
-        if heading.fullmatch(title):
-            matches.append(body.strip("\n"))
-    require(len(matches) == 1 and matches[0].strip(), f"Expected one nonempty CHANGELOG.md section for {version}")
-    return matches[0] + "\n"
+    for line in changelog.split("\n"):
+        if fence:
+            closer = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", line)
+            if closer and closer[1].startswith(fence):
+                fence = None
+        elif opener := re.fullmatch(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)", line):
+            fence = opener[1] or opener[2]
+        elif title := re.match(r"##[ \t]+(.*)", line):
+            collecting = heading.fullmatch(title[1]) is not None
+            if collecting:
+                matches.append([])
+            continue
+        if collecting:
+            matches[-1].append(line)
+    body = "\n".join(matches[0]).strip("\n") if len(matches) == 1 else ""
+    require(body.strip(), f"Expected one nonempty CHANGELOG.md section for {version}")
+    return body + "\n"
 
 
 def plan():
