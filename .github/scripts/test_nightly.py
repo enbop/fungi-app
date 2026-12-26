@@ -101,8 +101,73 @@ class ArtifactTests(unittest.TestCase):
                 release["assets"][0]["id"] += 100
                 with self.assertRaises(ValueError):
                     n.context()
-        with patch.object(n, "fetch", return_value=b"x"), self.assertRaises(ValueError):
-            n.download(asset(1, "archive"))
+
+    def test_authenticated_metadata_only(self):
+        with patch.dict(os.environ, GH_TOKEN="test-token"), patch.object(n.http.client, "HTTPSConnection") as https:
+            conn = https.return_value
+            response = conn.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'{"id": 42}'
+            for path in ("releases/tags/nightly", "releases/assets/42", "actions/runs/1/attempts/2"):
+                https.reset_mock()
+                self.assertEqual(n.core_api(path), {"id": 42})
+                https.assert_called_once_with("api.github.com", timeout=30)
+                conn.request.assert_called_once_with("GET", "/repos/enbop/fungi/" + path, headers={
+                    "User-Agent": "fungi-app", "Accept": "application/vnd.github+json",
+                    "Authorization": "Bearer test-token",
+                })
+                conn.close.assert_called_once()
+
+    def test_reject_invalid_request_before_connecting(self):
+        with patch.dict(os.environ, GH_TOKEN="test-token"), patch.object(n.http.client, "HTTPSConnection") as https:
+            for path in ("", "//example.org", "releases/tags/nightly?x", "releases/assets/1/../2",
+                         "releases/assets/1%0a", "actions/runs/1/attempts/0", "actions/runs/1/attempts/2/logs"):
+                with self.assertRaisesRegex(ValueError, "Unexpected Core API path"):
+                    n.core_api(path)
+            for token in ("", " ", "bad token", "bad\r\nX-Test: true", "bad\n"):
+                os.environ["GH_TOKEN"] = token
+                with self.assertRaisesRegex(ValueError, "Invalid GitHub token"):
+                    n.core_api("releases/tags/nightly")
+            https.assert_not_called()
+
+    def test_no_redirect_or_anonymous_retry(self):
+        with patch.dict(os.environ, GH_TOKEN="test-token"), patch.object(n.http.client, "HTTPSConnection") as https:
+            conn = https.return_value
+            response = conn.getresponse.return_value
+            response.getheaders.return_value = [("Location", "https://example.org/private"),
+                                                ("Retry-After", "private"), ("X-RateLimit-Remaining", "0")]
+            for status in (302, 403, 429):
+                https.reset_mock()
+                response.status = status
+                with self.assertRaisesRegex(ValueError, f"HTTP {status}") as error:
+                    n.core_api("releases/tags/nightly")
+                self.assertNotIn("private", str(error.exception))
+                self.assertNotIn("test-token", str(error.exception))
+                self.assertIn("X-RateLimit-Remaining", str(error.exception))
+                conn.request.assert_called_once()
+                response.read.assert_not_called()
+                conn.close.assert_called_once()
+
+    def test_public_asset_matches_id_url_and_digest(self):
+        url = f"https://github.com/{n.CORE}/releases/download/nightly/{a.PROTO}"
+        metadata = dict(asset(1, a.PROTO), browser_download_url=url)
+        source = {"assets": {a.PROTO: {k: metadata[k] for k in ("id", "size", "digest")}}}
+        with patch.object(n, "core_api", return_value=metadata) as api, \
+                patch.dict(os.environ, GH_TOKEN="test-token", GITHUB_TOKEN="test-token"), \
+                patch.object(n.subprocess, "check_output", return_value=b"\x01") as curl:
+            self.assertEqual(n.download(source, a.PROTO), b"\x01")
+            api.assert_called_once_with("releases/assets/1")
+            self.assertEqual(curl.call_args.args[0], ["curl", "-q", "-fsSL", "--proto", "=https", "--", url])
+            self.assertFalse({"GH_TOKEN", "GITHUB_TOKEN"} & curl.call_args.kwargs["env"].keys())
+            curl.reset_mock()
+            for change in (dict(id=2), dict(name="other"), dict(state="new"), dict(size=2),
+                           dict(digest=a.digest(b"x")), dict(browser_download_url="https://example.org/other")):
+                with patch.dict(metadata, change), self.assertRaisesRegex(ValueError, "metadata changed"):
+                    n.download(source, a.PROTO)
+            curl.assert_not_called()
+            curl.return_value = b"x"
+            with self.assertRaisesRegex(ValueError, "Core asset changed"):
+                n.download(source, a.PROTO)
 
     def test_android_loaded_bytes_and_marker(self):
         data = bytearray(256)
