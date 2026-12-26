@@ -1,5 +1,6 @@
 """Pin one Core publication and publish one verified App nightly, on attempt one only."""
 
+import http.client
 import json
 import os
 from pathlib import Path
@@ -75,12 +76,32 @@ def authorize():
     return comment["id"]
 
 
-def fetch(url, accept="application/vnd.github+json"):
-    return subprocess.check_output(["curl", "-fsSL", "--proto", "=https", "-H", f"Accept: {accept}", url])
+def fetch(url):
+    # Raw sources and release downloads may redirect. Keep credentials out of curl.
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    return subprocess.check_output(["curl", "-q", "-fsSL", "--proto", "=https", "--", url], env=env)
 
 
 def core_api(path):
-    return json.loads(fetch(f"https://api.github.com/repos/{CORE}/{path}"))
+    require(path == "releases/tags/nightly" or re.fullmatch(r"releases/assets/[1-9][0-9]*", path)
+            or re.fullmatch(r"actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*", path), "Unexpected Core API path")
+    token = os.environ.get("GH_TOKEN", "")
+    require(re.fullmatch(r"[A-Za-z0-9_.-]+", token), "Invalid GitHub token")
+    # HTTPSConnection makes a single request and never follows redirects.
+    conn = http.client.HTTPSConnection("api.github.com", timeout=30)
+    try:
+        conn.request("GET", f"/repos/{CORE}/{path}", headers={
+            "User-Agent": "fungi-app", "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+        })
+        response = conn.getresponse()
+        if response.status != 200:
+            limits = {key: value for key, value in response.getheaders() if key.lower() in
+                      ("x-ratelimit-remaining", "x-ratelimit-reset", "retry-after") and value.isdecimal()}
+            raise ValueError(f"Core {path} returned HTTP {response.status} {limits}")
+        return json.load(response)
+    finally:
+        conn.close()
 
 
 def assets(release, expected):
@@ -108,9 +129,16 @@ def core_release():
                 assets=assets(release, archives | checksums | {PROTO}))
 
 
-def download(asset):
-    data = fetch(f"https://api.github.com/repos/{CORE}/releases/assets/{asset['id']}",
-                 "application/octet-stream")
+def download(source, name):
+    # Resolve the pinned ID as JSON. Download public bytes without using the
+    # anonymous REST quota, and reject a replacement at the same filename.
+    asset = source["assets"][name]
+    current = core_api(f"releases/assets/{asset['id']}")
+    url = f"https://github.com/{CORE}/releases/download/nightly/{name}"
+    require(current["name"] == name and current["state"] == "uploaded"
+            and current["browser_download_url"] == url
+            and all(current[key] == asset[key] for key in ("id", "size", "digest")), "Core metadata changed")
+    data = fetch(url)
     require(len(data) == asset["size"] and digest(data) == asset["digest"], "Core asset changed")
     return data
 
@@ -126,7 +154,7 @@ def snapshot():
     # The mutable nightly tag may still refer to an older commit.
     raw = f"https://raw.githubusercontent.com/{CORE}/{source['sha']}"
     version = tomllib.loads(fetch(raw + "/Cargo.toml").decode())["workspace"]["package"]["version"]
-    proto = download(source["assets"][PROTO])
+    proto = download(source, PROTO)
     require(proto == fetch(raw + "/crates/daemon-grpc/proto/" + PROTO), "Core proto differs from source")
     Path("fungi-artifacts").mkdir(exist_ok=True)
     Path("fungi-artifacts", PROTO).write_bytes(proto)
@@ -134,10 +162,10 @@ def snapshot():
     for target in (*TARGETS, "linux-aarch64"):
         name = f"fungi-{target}.tar.gz"
         asset = source["assets"][name]
-        binary = unpack_core(target, download(asset))
+        binary = unpack_core(target, download(source, name))
         binaries[target] = core_digest(target, binary, dict(source, version=version))
         if target != ANDROID:
-            checksum = download(source["assets"][name + ".sha256"])
+            checksum = download(source, name + ".sha256")
             require(checksum.decode().split() == [asset["digest"][7:], name], "Wrong Core checksum")
     require(source == core_release(), "Core changed during resolution")
     return dict(source, binaries=binaries, version=version)
@@ -161,7 +189,7 @@ def context():
 
 def prepare(target, data):
     source = data["core"]
-    archive = download(source["assets"][f"fungi-{target}.tar.gz"])
+    archive = download(source, f"fungi-{target}.tar.gz")
     binary = unpack_core(target, archive)
     require(core_digest(target, binary, source) == source["binaries"][target], "Wrong Core binary")
     install_core(target, data["channel"], binary)
