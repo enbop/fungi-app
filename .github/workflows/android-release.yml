@@ -1,25 +1,11 @@
 name: "Android Release"
 
 on:
-  workflow_call:
-    secrets:
-      ANDROID_UPLOAD_KEYSTORE_BASE64:
-        required: true
-      ANDROID_KEYSTORE_PASSWORD:
-        required: true
-      ANDROID_KEY_PASSWORD:
-        required: true
-      ANDROID_KEY_ALIAS:
-        required: true
-  workflow_dispatch:
   push:
-    tags:
-      - "v*"
-      - "nightly"
+    tags: ["v*"]
 
-# Serialize writes to the same nightly assets across all entry points.
-concurrency:
-  group: release-android-${{ github.event_name == 'push' && github.ref != 'refs/tags/nightly' && github.run_id || 'nightly' }}
+env:
+  DIST_CHANNEL: stable
 
 jobs:
   android_release_build_and_publish:
@@ -29,44 +15,12 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'issue_comment' && github.sha || '' }}
-
-      - name: Verify authorized master checkout
-        if: github.event_name == 'issue_comment'
-        shell: bash
-        run: |
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
-
-      - name: Resolve Fungi Artifact Source
-        id: fungi_version
-        shell: bash
-        run: |
-          FUNGI_VERSION=$(cat FUNGI_VERSION | tr -d '[:space:]')
-          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
-            FUNGI_RELEASE_TAG="nightly"
-            DIST_CHANNEL="nightly"
-          else
-            FUNGI_RELEASE_TAG="$FUNGI_VERSION"
-            DIST_CHANNEL="stable"
-          fi
-
-          echo "FUNGI_VERSION=$FUNGI_VERSION" >> $GITHUB_ENV
-          echo "FUNGI_RELEASE_TAG=$FUNGI_RELEASE_TAG" >> $GITHUB_ENV
-          echo "DIST_CHANNEL=$DIST_CHANNEL" >> "$GITHUB_ENV"
-          echo "FUNGI_APP_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
-          echo "FUNGI_APP_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-          echo "Using Fungi version: $FUNGI_VERSION"
-          echo "Downloading artifacts from release tag: $FUNGI_RELEASE_TAG"
 
       - name: Download Fungi Artifacts
         shell: bash
         run: |
           scripts/fetch_core_artifacts.sh \
             --channel "$DIST_CHANNEL" \
-            --tag "$FUNGI_RELEASE_TAG" \
             --platform android \
             --arch arm64-v8a
 
@@ -90,55 +44,35 @@ jobs:
 
       - name: Accept Android Licenses
         run: |
-          yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          (set +o pipefail; yes | "$ANDROID_HOME"/cmdline-tools/latest/bin/sdkmanager --licenses)
 
       - name: Install Pub Dependencies
         run: flutter pub get
 
-      - name: Configure app channel
-        shell: bash
-        run: |
-          if [ "$DIST_CHANNEL" = "nightly" ]; then
-            ANDROID_FLAVOR="nightly"
-          else
-            ANDROID_FLAVOR="stable"
-          fi
-
-          echo "ANDROID_FLAVOR=$ANDROID_FLAVOR" >> "$GITHUB_ENV"
-
       - name: Setup Android signing
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          echo "${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}" | base64 -d > android/app/upload-keystore.jks
-          echo "storePassword=${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" >> android/key.properties
-          echo "keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}" >> android/key.properties  
-          echo "keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}" >> android/key.properties
-          echo "storeFile=upload-keystore.jks" >> android/key.properties
+          printf '%s' "$KEYSTORE" | base64 -d > android/app/upload-keystore.jks
+          {
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyPassword=$KEY_PASSWORD"
+            echo "keyAlias=$KEY_ALIAS"
+            echo "storeFile=upload-keystore.jks"
+          } > android/key.properties
 
       - name: Build Android
         shell: bash
         run: |
           scripts/build_android_dist.sh --channel "$DIST_CHANNEL" --target-platform android-arm64
 
-          APK_PATH="$(find build/app/outputs/flutter-apk -maxdepth 1 -name "*${ANDROID_FLAVOR}*release*.apk" | head -n 1)"
-          if [ -z "$APK_PATH" ]; then
-            echo "::error::Android APK not found for flavor $ANDROID_FLAVOR"
-            find build/app/outputs/flutter-apk -maxdepth 1 -type f -print
-            exit 1
-          fi
-
-          cp "$APK_PATH" fungi-app-android-aarch64.apk
+          cp build/app/outputs/flutter-apk/app-stable-release.apk fungi-app-android-aarch64.apk
 
       - name: GH publish
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
-            RELEASE_TAG="nightly"
-          else
-            RELEASE_TAG="$GITHUB_REF_NAME"
-          fi
-          
-          if [ -f fungi-app-android-aarch64.apk ]; then
-            gh release upload -R ${{ github.repository }} --clobber "$RELEASE_TAG" fungi-app-android-aarch64.apk
-          fi
+        run: gh release upload -R "$GITHUB_REPOSITORY" --clobber "$GITHUB_REF_NAME" fungi-app-android-aarch64.apk

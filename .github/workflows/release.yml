@@ -1,19 +1,11 @@
 name: "Release"
 
 on:
-  workflow_call:
-    secrets:
-      TAP_REPO_TOKEN:
-        required: true
-  workflow_dispatch:
   push:
-    tags:
-      - "v*"
-      - "nightly"
+    tags: ["v*"]
 
-# Serialize writes to the same nightly assets across all entry points.
-concurrency:
-  group: release-desktop-${{ github.event_name == 'push' && github.ref != 'refs/tags/nightly' && github.run_id || 'nightly' }}
+env:
+  DIST_CHANNEL: stable
 
 jobs:
   release_build_and_publish:
@@ -28,19 +20,16 @@ jobs:
             core-platform: linux
             core-arch: x86_64
             platform-name: linux-x86_64
-            flutter-target-platform: linux-x64
           - os: macos-15
             target: macos
             core-platform: macos
             core-arch: aarch64
             platform-name: macos-aarch64
-            macos-build-arch: arm64
           - os: macos-15
             target: macos
             core-platform: macos
             core-arch: x86_64
             platform-name: macos-x86_64
-            macos-build-arch: x86_64
           - os: windows-latest
             target: windows
             core-platform: windows
@@ -50,44 +39,12 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'issue_comment' && github.sha || '' }}
-
-      - name: Verify authorized master checkout
-        if: github.event_name == 'issue_comment'
-        shell: bash
-        run: |
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git ls-remote origin refs/heads/master | cut -f1)" = "$GITHUB_SHA"
-
-      - name: Resolve Fungi Artifact Source
-        id: fungi_version
-        shell: bash
-        run: |
-          FUNGI_VERSION=$(cat FUNGI_VERSION | tr -d '[:space:]')
-          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
-            FUNGI_RELEASE_TAG="nightly"
-            DIST_CHANNEL="nightly"
-          else
-            FUNGI_RELEASE_TAG="$FUNGI_VERSION"
-            DIST_CHANNEL="stable"
-          fi
-
-          echo "FUNGI_VERSION=$FUNGI_VERSION" >> $GITHUB_ENV
-          echo "FUNGI_RELEASE_TAG=$FUNGI_RELEASE_TAG" >> $GITHUB_ENV
-          echo "DIST_CHANNEL=$DIST_CHANNEL" >> "$GITHUB_ENV"
-          echo "FUNGI_APP_COMMIT=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
-          echo "FUNGI_APP_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
-          echo "Using Fungi version: $FUNGI_VERSION"
-          echo "Downloading artifacts from release tag: $FUNGI_RELEASE_TAG"
 
       - name: Download Fungi Artifacts
         shell: bash
         run: |
           scripts/fetch_core_artifacts.sh \
             --channel "$DIST_CHANNEL" \
-            --tag "$FUNGI_RELEASE_TAG" \
             --platform "${{ matrix.core-platform }}" \
             --arch "${{ matrix.core-arch }}"
 
@@ -113,110 +70,21 @@ jobs:
       - name: Install Pub Dependencies
         run: flutter pub get
 
-      - name: Configure app channel
-        shell: bash
-        run: |
-          if [ "$DIST_CHANNEL" = "nightly" ]; then
-            FUNGI_APP_NAME="Fungi Dev"
-          else
-            FUNGI_APP_NAME="Fungi"
-          fi
-
-          echo "FUNGI_APP_NAME=$FUNGI_APP_NAME" >> "$GITHUB_ENV"
-
-      - name: Build Linux
-        if: matrix.target == 'linux'
-        shell: bash
-        run: |
-          flutter config --enable-linux-desktop
-          scripts/build_linux_dist.sh --channel "$DIST_CHANNEL" --target-platform ${{ matrix.flutter-target-platform }}
-
-          BUNDLE_DIR=$(find build/linux -type d -path '*/release/bundle' | head -n 1)
-          if [ -z "$BUNDLE_DIR" ]; then
-            echo "::error::Linux bundle directory not found under build/linux"
-            exit 1
-          fi
-
-          tar -czf fungi-app-${{ matrix.platform-name }}.tar.gz -C "$BUNDLE_DIR" .
-
-      - name: Build macOS
-        if: matrix.target == 'macos' && matrix.macos-build-arch == 'arm64'
-        run: |
-          flutter config --enable-macos-desktop
-          scripts/build_macos_dist.sh --channel "$DIST_CHANNEL"
-          tar -czf fungi-app-${{ matrix.platform-name }}.tar.gz -C build/macos/Build/Products/Release "$FUNGI_APP_NAME.app"
-
-      - name: Build macOS x86_64
-        if: matrix.target == 'macos' && matrix.macos-build-arch == 'x86_64'
-        shell: bash
-        run: |
-          flutter config --enable-macos-desktop
-          scripts/build_macos_dist.sh --channel "$DIST_CHANNEL" --config-only
-          cd macos
-          pod install
-          cd ..
-
-          xcodebuild \
-            -workspace macos/Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Release \
-            -destination 'generic/platform=macOS' \
-            -derivedDataPath build/macos-x86_64 \
-            FUNGI_CORE_ARCH=x86_64 \
-            ARCHS=x86_64 \
-            ONLY_ACTIVE_ARCH=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
-
-          tar -czf fungi-app-${{ matrix.platform-name }}.tar.gz -C build/macos-x86_64/Build/Products/Release "$FUNGI_APP_NAME.app"
-
-      - name: Build Windows
-        if: matrix.target == 'windows'
-        shell: bash
-        run: |
-          flutter config --enable-windows-desktop
-          scripts/build_windows_dist.sh --channel "$DIST_CHANNEL"
-          tar -czf fungi-app-${{ matrix.platform-name }}.tar.gz -C build/windows/x64/runner/Release .
-
-      - name: Update nightly release notes
-        if: (github.event_name != 'push' || github.ref == 'refs/tags/nightly') && matrix.platform-name == 'linux-x86_64'
+      - name: Build desktop
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          BUILD_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          gh release edit nightly \
-            --title "Nightly Build" \
-            --notes "Latest development build from commit ${{ github.sha }} (${BUILD_DATE})" \
-            --target "${{ github.sha }}" || true
+          PLATFORM: ${{ matrix.platform-name }}
+        run: bash .github/scripts/build-desktop.sh
 
       - name: GH publish
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
-            RELEASE_TAG="nightly"
-          else
-            RELEASE_TAG="$GITHUB_REF_NAME"
-          fi
-          
-          FILE_NAME="fungi-app-${{ matrix.platform-name }}.tar.gz"
-
-          if [ ! -f "$FILE_NAME" ]; then
-             echo "::error::File $FILE_NAME does not exist. Build failed to produce artifact."
-             exit 1
-          fi
-          
-          gh release upload -R ${{ github.repository }} --clobber "$RELEASE_TAG" "$FILE_NAME"
+        run: gh release upload -R "$GITHUB_REPOSITORY" --clobber "$GITHUB_REF_NAME" "fungi-app-${{ matrix.platform-name }}.tar.gz"
 
   update_homebrew_tap:
     name: Update Homebrew tap
     needs: release_build_and_publish
-    if: >-
-      (github.event_name == 'issue_comment' && github.run_attempt == 1) ||
-      (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/tags/nightly'))
     permissions: {}
     runs-on: ubuntu-latest
     steps:
@@ -225,29 +93,12 @@ jobs:
           TAP_REPO_TOKEN: ${{ secrets.TAP_REPO_TOKEN }}
         run: |
           if [ -z "$TAP_REPO_TOKEN" ]; then
-            if [ "$GITHUB_EVENT_NAME" = "issue_comment" ]; then
-              echo "::error::TAP_REPO_TOKEN is required for /nightly."
-              exit 1
-            fi
             echo "TAP_REPO_TOKEN is not set; skipping tap update."
             exit 0
           fi
-
-          if [ "$GITHUB_EVENT_NAME" = "issue_comment" ] || [ "$GITHUB_REF" = "refs/tags/nightly" ]; then
-            payload='{"event_type":"update_fungi_app_tap","client_payload":{"channel":"nightly"}}'
-          else
-            payload='{"event_type":"update_fungi_app_tap","client_payload":{"channel":"stable"}}'
-          fi
-
-          status=$(curl -fsSL -o /dev/null -w '%{http_code}' -X POST \
+          payload='{"event_type":"update_fungi_app_tap","client_payload":{"channel":"stable"}}'
+          curl -fsSL -o /dev/null -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${TAP_REPO_TOKEN}" \
             https://api.github.com/repos/enbop/homebrew-fungi/dispatches \
-            -d "$payload") || {
-              echo "::error::Homebrew tap dispatch failed."
-              exit 1
-            }
-          if [ "$GITHUB_EVENT_NAME" = "issue_comment" ] && [ "$status" != "204" ]; then
-            echo "::error::Unexpected Homebrew tap dispatch response."
-            exit 1
-          fi
+            -d "$payload"
