@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import plistlib
@@ -14,6 +15,9 @@ import zipfile
 ANDROID = "android-aarch64"
 TARGETS = ("linux-x86_64", "macos-aarch64", "macos-x86_64", "windows-x86_64", ANDROID)
 PROTO = "fungi_daemon.proto"
+# This is the only supported release predating Core's embedded build marker.
+LEGACY = json.loads(Path(__file__).with_name("core-v0.8.1.json").read_text())
+LEGACY_CORE = LEGACY["release"]
 # Public SHA-256 fingerprint of the Android release certificate. Update on key rotation.
 SIGNER = "0320e459e06f365af710c8b10509519165cc52759e752445ebd8ad5eed606cab"
 
@@ -96,8 +100,13 @@ def executable(target, data):
 def core_digest(target, data, source):
     executable(target, data)
     marker = f"\0fungi-build-v1:{source['version']}:{source['channel']}:{source['sha'][:12]}\0".encode()
-    require(marker in data and data.count(b"\0fungi-build-v1:") == 1, "Wrong Core build marker")
-    return android_digest(data) if target == ANDROID else digest(data)
+    value = android_digest(data) if target == ANDROID else digest(data)
+    if source["channel"] == "stable" and "v" + source["version"] == LEGACY_CORE["tag"]:
+        require(all(source.get(k) == v for k, v in LEGACY_CORE.items())
+                and value == LEGACY["binaries"][target], "Wrong legacy Core snapshot")
+    else:
+        require(marker in data and data.count(b"\0fungi-build-v1:") == 1, "Wrong Core build marker")
+    return value
 
 
 def unpack_core(target, archive):

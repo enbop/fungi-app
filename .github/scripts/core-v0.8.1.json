@@ -1,0 +1,79 @@
+{
+  "release": {
+    "repo": "enbop/fungi",
+    "channel": "stable",
+    "tag": "v0.8.1",
+    "release_id": 448706523,
+    "sha": "16efb360871e2d7d2c524ad1941cef04b189f6d2",
+    "assets": {
+      "fungi-android-aarch64.tar.gz": {
+        "id": 759428829,
+        "size": 15526308,
+        "digest": "sha256:c83c58774530c04f22c844024c8188e3cd63206030d29c18098d8c5f43f3220f"
+      },
+      "fungi-linux-aarch64.tar.gz": {
+        "id": 759442936,
+        "size": 15753439,
+        "digest": "sha256:c94250a06a89065a495aff2c012ec76a814cfd21b6a57f50fc98baa93496f5bd"
+      },
+      "fungi-linux-aarch64.tar.gz.sha256": {
+        "id": 759443037,
+        "size": 93,
+        "digest": "sha256:d2f760e297fc25579aa7defb583e835753ddc87a12a409b89fdd4d9cbdcdaeba"
+      },
+      "fungi-linux-x86_64.tar.gz": {
+        "id": 759438324,
+        "size": 17776740,
+        "digest": "sha256:f7e314615184bee103ee015d581f09e4bb1e4871a6b565690ef04dfc0c5663a7"
+      },
+      "fungi-linux-x86_64.tar.gz.sha256": {
+        "id": 759438456,
+        "size": 92,
+        "digest": "sha256:bd01083fa5e1a486e75ad19680eae450f24dbbe194604405ca4c6a1c4f870d0d"
+      },
+      "fungi-macos-aarch64.tar.gz": {
+        "id": 761198562,
+        "size": 14206012,
+        "digest": "sha256:267fdcdc7329b54dfcc8ef8c38e5bac83689fbe4d71eb25e179f30ec91e81be4"
+      },
+      "fungi-macos-aarch64.tar.gz.sha256": {
+        "id": 761198648,
+        "size": 93,
+        "digest": "sha256:94829d2478de74827641196a9a6af152a5806782f5e40dcd0a41145b2e16a99f"
+      },
+      "fungi-macos-x86_64.tar.gz": {
+        "id": 759456785,
+        "size": 16433382,
+        "digest": "sha256:0eb89afdede06e613ab9001e38fad38838042efb1251cd688ea5080f56355ef0"
+      },
+      "fungi-macos-x86_64.tar.gz.sha256": {
+        "id": 759456956,
+        "size": 92,
+        "digest": "sha256:993400f96a07f4cdd3ea355398d5b7bef86d017aae0a7cd514d0303d629521fb"
+      },
+      "fungi-windows-x86_64.tar.gz": {
+        "id": 759457416,
+        "size": 15806220,
+        "digest": "sha256:23954db95de1f2f6379645399c22db42eed653afaf142672ca4bba4d553c5ae7"
+      },
+      "fungi-windows-x86_64.tar.gz.sha256": {
+        "id": 759457540,
+        "size": 94,
+        "digest": "sha256:b4ed120ec66710c525e8fc40f938e458964e6349a8cc59ca20de9ed4102abd7c"
+      },
+      "fungi_daemon.proto": {
+        "id": 759438532,
+        "size": 18186,
+        "digest": "sha256:e6aa7f0e018c5eccad9712f03ea8a38f9956ac463adc0e2898626c9c8a75413f"
+      }
+    }
+  },
+  "binaries": {
+    "linux-x86_64": "sha256:fcf3346884966183595051a506a9dc0c2f5a048c45f6eb598475fa09fc982215",
+    "macos-aarch64": "sha256:055a03d97c45cbd45f0e4b0d812355d1222152c7f21cee162e60a743539b8d14",
+    "macos-x86_64": "sha256:74f8181006197436c618e8b531c51e5e6ec0d2b08d297fcb7584052d7cb884fb",
+    "windows-x86_64": "sha256:2aee29323fb9876ce5a9ea349004a568f9e981b661c829ff8d5270e6682ed5ec",
+    "android-aarch64": "sha256:400c9ca67379287c350157dbf01990159e22b10a1846c0b74f26d0cfb9564eb0",
+    "linux-aarch64": "sha256:67d06816299364a89d7e87076fe69bfbbc31b4edff2c11f48fc82957db2e190b"
+  }
+}

@@ -1,4 +1,4 @@
-name: Nightly from merged PR
+name: Release from merged PR
 
 on:
   issue_comment:
@@ -10,26 +10,28 @@ permissions:
   actions: read
 
 env:
-  DIST_CHANNEL: nightly
+  DIST_CHANNEL: ${{ github.event.comment.body == '/release' && 'stable' || 'nightly' }}
 
 jobs:
+  # Enable branch protection on master before using /release. Nightly is independent.
   authorize:
     if: >-
       github.repository == 'enbop/fungi-app' && github.repository_id == '1106494929' &&
       github.ref == 'refs/heads/master' && github.run_attempt == 1 &&
-      github.actor_id == '274148099' && github.actor == 'enbop-dev' &&
       github.event.issue.pull_request && github.event.issue.state == 'closed' &&
-      github.event.comment.body == '/nightly'
+      ((github.actor_id == '274148099' && github.actor == 'enbop-dev' && github.event.comment.body == '/nightly') ||
+       (github.actor_id == '62206297' && github.actor == 'Heap-Hop' && github.event.comment.body == '/release'))
     runs-on: ubuntu-latest
     outputs:
       plan: ${{ steps.resolve.outputs.plan }}
+      channel: ${{ env.DIST_CHANNEL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: resolve
-        run: python3 -I .github/scripts/nightly.py plan
+        run: python3 -I .github/scripts/release.py plan
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
@@ -75,7 +77,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -I .github/scripts/nightly.py prepare
+      - run: python -I .github/scripts/release.py prepare
         env:
           GH_TOKEN: ${{ github.token }}
       - if: runner.os == 'Linux'
@@ -92,10 +94,10 @@ jobs:
       - run: |
           flutter pub get --enforce-lockfile
           bash .github/scripts/build-desktop.sh
-          python -I .github/scripts/nightly.py package
+          python -I .github/scripts/release.py package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-${{ matrix.platform }}
+          name: ${{ env.DIST_CHANNEL }}-${{ matrix.platform }}
           path: ${{ runner.temp }}/package
           if-no-files-found: error
           compression-level: 0
@@ -115,7 +117,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - run: python3 -I .github/scripts/nightly.py prepare
+      - run: python3 -I .github/scripts/release.py prepare
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -148,23 +150,23 @@ jobs:
           signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$signer" sign --ks "$key" --ks-key-alias "${KEY_ALIAS:?}" \
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
-            --out fungi-app-android-aarch64.apk build/app/outputs/flutter-apk/app-nightly-release.apk
+            --out fungi-app-android-aarch64.apk "build/app/outputs/flutter-apk/app-$DIST_CHANNEL-release.apk"
           "$signer" verify fungi-app-android-aarch64.apk
-      - run: python3 -I .github/scripts/nightly.py package
+      - run: python3 -I .github/scripts/release.py package
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-android-aarch64
+          name: ${{ env.DIST_CHANNEL }}-android-aarch64
           path: ${{ runner.temp }}/package
           if-no-files-found: error
           compression-level: 0
 
-  # Never resume a writer. Inspect a pending release before a fresh /nightly.
+  # Never resume a writer. Inspect the tag and release manually after a failed write.
   publish:
     needs: [authorize, desktop, android]
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
     concurrency:
-      group: fungi-app-nightly-publish
+      group: fungi-app-${{ needs.authorize.outputs.channel }}-publish
       cancel-in-progress: false
     permissions:
       contents: write
@@ -178,7 +180,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - id: select
-        run: python3 -I .github/scripts/nightly.py select
+        run: python3 -I .github/scripts/release.py select
         env:
           GH_TOKEN: ${{ github.token }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -198,14 +200,15 @@ jobs:
       - name: Verify and publish all five assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/nightly.py publish
+        run: python3 -I .github/scripts/release.py publish
+      # On dispatch failure, check the tap run and retry only the tap update manually.
       - name: Request Homebrew update
         env:
           TAP_REPO_TOKEN: ${{ secrets.TAP_REPO_TOKEN }}
         run: |
           status=$(curl -fsS -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $TAP_REPO_TOKEN" \
-            -d '{"event_type":"update_fungi_app_tap","client_payload":{"channel":"nightly"}}' \
+            -d "$(jq -nc --arg channel "$DIST_CHANNEL" '{event_type:"update_fungi_app_tap",client_payload:{channel:$channel}}')" \
             https://api.github.com/repos/enbop/homebrew-fungi/dispatches)
           test "$status" = 204
           echo "Homebrew dispatch accepted. Check the tap workflow for completion."

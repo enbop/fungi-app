@@ -1,4 +1,4 @@
-"""Pin one Core publication and publish one verified App nightly, on attempt one only."""
+"""Stage and verify five App builds from one authorized comment and Core snapshot."""
 
 import http.client
 import json
@@ -8,16 +8,19 @@ import re
 import subprocess
 import sys
 import tomllib
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_assets import (ANDROID, PROTO, TARGETS, core_digest, digest, filename,
+from release_assets import (ANDROID, PROTO, TARGETS, LEGACY_CORE, core_digest, digest, filename,
                             install_core, require, unpack_core, verify_bundle)
 
 REPO, REPO_ID = "enbop/fungi-app", 1106494929
 CORE, CORE_ID = "enbop/fungi", 667026379
-AUTHOR = ("enbop-dev", 274148099)
+CHANNEL = os.environ["DIST_CHANNEL"]
+REQUESTS = {"nightly": ("/nightly", ("enbop-dev", 274148099)), "stable": ("/release", ("Heap-Hop", 62206297))}
+VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 PENDING = "fungi-app-nightly-publication"
-WORKFLOW = ".github/workflows/nightly-comment.yml"
+WORKFLOW = ".github/workflows/release-comment.yml"
 SHA = os.environ["GITHUB_SHA"]
 RUN = int(os.environ["GITHUB_RUN_ID"])
 TEMP = Path(os.environ["RUNNER_TEMP"])
@@ -31,14 +34,15 @@ def identity(user):
     return user["login"], user["id"]
 
 
-def unedited(node):
+def unedited(node, command):
     # REST timestamps have second precision. An edit and revert can share one.
     query = "query($id:ID!){node(id:$id){... on IssueComment{body lastEditedAt}}}"
     response = subprocess.check_output(["gh", "api", "graphql", "-f", f"query={query}", "-f", f"id={node}"])
-    return json.loads(response)["data"]["node"] == {"body": "/nightly", "lastEditedAt": None}
+    return json.loads(response)["data"]["node"] == {"body": command, "lastEditedAt": None}
 
 
 def authorize():
+    command, author = REQUESTS[CHANNEL]
     env = os.environ
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
     issue, comment = event["issue"], event["comment"]
@@ -47,32 +51,36 @@ def authorize():
             and env["GITHUB_REPOSITORY"] == event["repository"]["full_name"] == REPO
             and event["repository"]["id"] == REPO_ID and event["repository"]["default_branch"] == "master"
             and issue["pull_request"] and issue["state"] == "closed"
-            and (env["GITHUB_ACTOR"], int(env["GITHUB_ACTOR_ID"])) == AUTHOR
-            and env["GITHUB_TRIGGERING_ACTOR"] == AUTHOR[0]
-            and identity(event["sender"]) == identity(comment["user"]) == AUTHOR
-            and comment["body"] == "/nightly", "Unauthorized request")
+            and (env["GITHUB_ACTOR"], int(env["GITHUB_ACTOR_ID"])) == author
+            and env["GITHUB_TRIGGERING_ACTOR"] == author[0]
+            and identity(event["sender"]) == identity(comment["user"]) == author
+            and comment["body"] == command, "Unauthorized request")
     run = api(f"actions/runs/{RUN}")
     require(run["id"] == RUN and run["run_attempt"] == 1 and run["head_sha"] == SHA
             and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
             and run["path"] == WORKFLOW and run["event"] == "issue_comment" and run["head_branch"] == "master"
-            and identity(run["actor"]) == identity(run["triggering_actor"]) == AUTHOR, "Wrong workflow run")
+            and identity(run["actor"]) == identity(run["triggering_actor"]) == author, "Wrong workflow run")
     current = api(f"issues/comments/{comment['id']}")
     number = issue["number"]
-    require(current["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/{number}"
-            and current["id"] == comment["id"] and identity(current["user"]) == AUTHOR
-            and current["body"] == "/nightly" and current["updated_at"] == current["created_at"]
-            == comment["created_at"] == comment["updated_at"] and unedited(current["node_id"]), "Comment changed")
+    require(current["issue_url"] == comment["issue_url"] == f"https://api.github.com/repos/{REPO}/issues/{number}"
+            and current["id"] == comment["id"] and identity(current["user"]) == author
+            and current["body"] == command and current["updated_at"] == current["created_at"]
+            == comment["created_at"] == comment["updated_at"] and unedited(current["node_id"], command), "Comment changed")
     pr = api(f"pulls/{number}")
     require(pr["merged"] is True and pr["base"]["repo"]["id"] == REPO_ID
             and pr["base"]["ref"] == "master" and pr["merge_commit_sha"] == SHA
             and pr["merged_at"] <= current["created_at"], "Wrong merged PR")
     page = api(f"actions/workflows/tests.yml/runs?branch=master&event=push&head_sha={SHA}&per_page=1")
+    require(page["workflow_runs"], "Missing push Tests")
     test = page["workflow_runs"][0]
-    require(test["head_repository"]["id"] == REPO_ID and test["path"] == ".github/workflows/tests.yml"
+    require(test["repository"]["id"] == test["head_repository"]["id"] == REPO_ID
+            and test["path"] == ".github/workflows/tests.yml"
             and test["head_branch"] == "master" and test["head_sha"] == SHA and test["event"] == "push"
             and test["status"] == "completed" and test["conclusion"] == "success", "Missing green push Tests")
     branch = api("branches/master")
     require(branch["name"] == "master" and branch["commit"]["sha"] == SHA, "Master moved")
+    if CHANNEL == "stable":
+        require(branch.get("protected") is True, "Enable branch protection on master before using /release")
     return comment["id"]
 
 
@@ -83,14 +91,18 @@ def fetch(url):
 
 
 def core_api(path):
-    require(path == "releases/tags/nightly" or re.fullmatch(r"releases/assets/[1-9][0-9]*", path)
-            or re.fullmatch(r"actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*", path), "Unexpected Core API path")
+    if CHANNEL == "stable":
+        allowed = (path == "" or re.fullmatch(r"(?:releases/tags|git/ref/tags)/v" + VERSION, path)
+                   or re.fullmatch(r"git/tags/[0-9a-f]{40}", path))
+    else:
+        allowed = path == "releases/tags/nightly" or re.fullmatch(r"actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*", path)
+    require(allowed or re.fullmatch(r"releases/assets/[1-9][0-9]*", path), "Unexpected Core API path")
     token = os.environ.get("GH_TOKEN", "")
     require(re.fullmatch(r"[A-Za-z0-9_.-]+", token), "Invalid GitHub token")
     # HTTPSConnection makes a single request and never follows redirects.
     conn = http.client.HTTPSConnection("api.github.com", timeout=30)
     try:
-        conn.request("GET", f"/repos/{CORE}/{path}", headers={
+        conn.request("GET", f"/repos/{CORE}/{path}".removesuffix("/"), headers={
             "User-Agent": "fungi-app", "Accept": "application/vnd.github+json",
             "Authorization": "Bearer " + token,
         })
@@ -116,17 +128,38 @@ def assets(release, expected):
 
 
 def core_release():
+    archives = {f"fungi-{t}.tar.gz" for t in (*TARGETS, "linux-aarch64")}
+    checksums = {n + ".sha256" for n in archives if n != f"fungi-{ANDROID}.tar.gz"}
+    expected = archives | checksums | {PROTO}
+    if CHANNEL == "stable":
+        tag = Path("FUNGI_VERSION").read_text().removesuffix("\n")
+        require(re.fullmatch("v" + VERSION, tag), "Expected stable Core vX.Y.Z")
+        require(core_api("")["id"] == CORE_ID, "Wrong Core repository")
+        release = core_api(f"releases/tags/{tag}")
+        require(release["tag_name"] == tag and release["published_at"]
+                and release["draft"] is False and release["prerelease"] is False, "Invalid stable Core release")
+        ref = core_api(f"git/ref/tags/{tag}")
+        require(ref["ref"] == f"refs/tags/{tag}", "Wrong Core tag")
+        obj = ref["object"]
+        if obj["type"] == "tag":
+            obj = core_api(f"git/tags/{obj['sha']}")["object"]
+        commit = obj["sha"]
+        require(obj["type"] == "commit" and re.fullmatch("[a-f0-9]{40}", commit), "Invalid Core commit")
+        source = dict(repo=CORE, release_id=release["id"], sha=commit, channel=CHANNEL, tag=tag,
+                      assets=assets(release, expected))
+        if tag == LEGACY_CORE["tag"]:
+            require(source == LEGACY_CORE, "Unrecognized legacy Core release")
+        return source
+
     release = core_api("releases/tags/nightly")
     match = re.fullmatch(r"Latest development build from commit ([0-9a-f]{40}) "
                          r"\(Actions run ([1-9]\d*), attempt ([1-9]\d*)\)", release["body"] or "")
     require(match and release["tag_name"] == "nightly" and release["draft"] is False
             and release["prerelease"] is True and release["target_commitish"] == match[1],
             "Incomplete or inconsistent Core nightly")
-    archives = {f"fungi-{t}.tar.gz" for t in (*TARGETS, "linux-aarch64")}
-    checksums = {n + ".sha256" for n in archives if n != f"fungi-{ANDROID}.tar.gz"}
     return dict(repo=CORE, release_id=release["id"], sha=match[1], channel="nightly",
                 run_id=int(match[2]), attempt=int(match[3]),
-                assets=assets(release, archives | checksums | {PROTO}))
+                assets=assets(release, expected))
 
 
 def download(source, name):
@@ -134,7 +167,8 @@ def download(source, name):
     # anonymous REST quota, and reject a replacement at the same filename.
     asset = source["assets"][name]
     current = core_api(f"releases/assets/{asset['id']}")
-    url = f"https://github.com/{CORE}/releases/download/nightly/{name}"
+    tag = source["tag"] if CHANNEL == "stable" else "nightly"
+    url = f"https://github.com/{CORE}/releases/download/{tag}/{name}"
     require(current["name"] == name and current["state"] == "uploaded"
             and current["browser_download_url"] == url
             and all(current[key] == asset[key] for key in ("id", "size", "digest")), "Core metadata changed")
@@ -145,15 +179,18 @@ def download(source, name):
 
 def snapshot():
     source = core_release()
-    run = core_api(f"actions/runs/{source['run_id']}/attempts/{source['attempt']}")
-    require(run["id"] == source["run_id"] and run["run_attempt"] == source["attempt"]
-            and run["repository"]["id"] == run["head_repository"]["id"] == CORE_ID
-            and run["head_sha"] == source["sha"] and run["head_branch"] == "master"
-            and run["path"] == WORKFLOW and run["event"] == "issue_comment"
-            and run["status"] == "completed" and run["conclusion"] == "success", "Wrong Core publication")
+    if CHANNEL == "nightly":
+        run = core_api(f"actions/runs/{source['run_id']}/attempts/{source['attempt']}")
+        require(run["id"] == source["run_id"] and run["run_attempt"] == source["attempt"]
+                and run["repository"]["id"] == run["head_repository"]["id"] == CORE_ID
+                and run["head_sha"] == source["sha"] and run["head_branch"] == "master"
+                and run["path"] == ".github/workflows/nightly-comment.yml" and run["event"] == "issue_comment"
+                and run["status"] == "completed" and run["conclusion"] == "success", "Wrong Core publication")
     # The mutable nightly tag may still refer to an older commit.
     raw = f"https://raw.githubusercontent.com/{CORE}/{source['sha']}"
     version = tomllib.loads(fetch(raw + "/Cargo.toml").decode())["workspace"]["package"]["version"]
+    if CHANNEL == "stable":
+        require(source["tag"] == "v" + version, "Core tag and source version differ")
     proto = download(source, PROTO)
     require(proto == fetch(raw + "/crates/daemon-grpc/proto/" + PROTO), "Core proto differs from source")
     Path("fungi-artifacts").mkdir(exist_ok=True)
@@ -166,16 +203,47 @@ def snapshot():
         binaries[target] = core_digest(target, binary, dict(source, version=version))
         if target != ANDROID:
             checksum = download(source, name + ".sha256")
-            require(checksum.decode().split() == [asset["digest"][7:], name], "Wrong Core checksum")
+            # Windows sha256sum may mark binary mode with an asterisk.
+            value = asset["digest"][7:]
+            require(checksum.decode().split() in ([value, name], [value, "*" + name]), "Wrong Core checksum")
     require(source == core_release(), "Core changed during resolution")
     return dict(source, binaries=binaries, version=version)
 
 
+def stable_notes(version):
+    changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+    heading = re.compile(r"\[" + re.escape(version) + r"\](?: - \d{4}-\d{2}-\d{2})?[ \t]*")
+    fence = None
+    collecting = False
+    matches = []
+    for line in changelog.split("\n"):
+        if fence:
+            closer = re.fullmatch(r" {0,3}(`+|~+)[ \t]*", line)
+            if closer and closer[1].startswith(fence):
+                fence = None
+        elif opener := re.fullmatch(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)", line):
+            fence = opener[1] or opener[2]
+        elif title := re.match(r"##[ \t]+(.*)", line):
+            collecting = heading.fullmatch(title[1]) is not None
+            if collecting:
+                matches.append([])
+            continue
+        if collecting:
+            matches[-1].append(line)
+    body = "\n".join(matches[0]).strip("\n") if len(matches) == 1 else ""
+    require(body.strip(), f"Expected one nonempty CHANGELOG.md section for {version}")
+    return body + "\n"
+
+
 def plan():
     comment = authorize()
-    version, = re.findall(r"^version: (\d+\.\d+\.\d+\+\d+)$", Path("pubspec.yaml").read_text(), re.M)
-    return dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
-                channel="nightly", version=version)
+    version, = re.findall(r"^version: (.+)$", Path("pubspec.yaml").read_text(), re.M)
+    require(re.fullmatch(VERSION + r"\+[1-9][0-9]*", version), "Expected App version X.Y.Z+N")
+    data = dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
+                channel=CHANNEL, version=version)
+    if CHANNEL == "stable":
+        data["notes_digest"] = digest(stable_notes(version).encode())
+    return data
 
 
 def context():
@@ -218,7 +286,7 @@ def select():
                 and artifact["expired"] is False and artifact["size_in_bytes"] > 0
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]), "Wrong artifact provenance")
         ids[artifact["name"]] = str(int(artifact["id"]))
-    require(ids.keys() == {"nightly-" + t for t in TARGETS}
+    require(ids.keys() == {CHANNEL + "-" + t for t in TARGETS}
             and len(ids) == len(set(ids.values())) == len(page["artifacts"]) == page["total_count"],
             "Expected just five stage artifacts")
     return ",".join(ids.values())
@@ -226,10 +294,10 @@ def select():
 
 def verify(data):
     root = TEMP / "downloads"
-    require({p.name for p in root.iterdir()} == {"nightly-" + t for t in TARGETS}, "Wrong downloads")
+    require({p.name for p in root.iterdir()} == {CHANNEL + "-" + t for t in TARGETS}, "Wrong downloads")
     files = {}
     for target in TARGETS:
-        folder = root / ("nightly-" + target)
+        folder = root / (CHANNEL + "-" + target)
         path = folder / filename(target)
         record = folder / "manifest.json"
         require(not folder.is_symlink() and set(folder.iterdir()) == {record, path}
@@ -257,7 +325,7 @@ def check_upload(current, files, old):
     return actual
 
 
-def publish(files):
+def publish_nightly(files):
     data = context()
     previous = release()
     old = {a["id"] for a in assets(previous, files.keys()).values()}
@@ -297,6 +365,106 @@ def publish(files):
     context()
 
 
+def available(version, *, draft_id=None):
+    name, number = version.split("+")
+    current = tuple(map(int, name.split(".")))
+    build = int(number)
+    require(build <= 2_100_000_000, "Android build number too large")
+    refs = api("git/matching-refs/tags/v")
+    require(isinstance(refs, list), "Invalid tag list")
+    reserved = "v" + version
+    previous = set()
+    for ref in refs:
+        if draft_id is not None and ref["ref"] == "refs/tags/" + reserved:
+            require(ref["object"]["type"] == "commit" and ref["object"]["sha"] == SHA, "Stable tag moved")
+            continue
+        previous.add(ref["ref"].removeprefix("refs/tags/"))
+    # The publisher repeats this check with write access so it can also see drafts.
+    page = 1
+    while True:
+        rows = api(f"releases?per_page=100&page={page}")
+        require(isinstance(rows, list), "Invalid release list")
+        for row in rows:
+            if (draft_id is not None and row["tag_name"] == reserved and row["id"] == draft_id
+                    and row["draft"] is True and row["prerelease"] is False):
+                continue
+            previous.add(row["tag_name"])
+        if len(rows) < 100:
+            break
+        page += 1
+    require(reserved not in previous, "Tag, release or draft already exists")
+    for tag in previous:
+        match = re.fullmatch(r"v([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?", tag)
+        if match:
+            require(current >= tuple(map(int, match[1].split("."))), "App version must not decrease")
+            if match[2] is not None:
+                require(build > int(match[2]), "Android build number must increase")
+
+
+def write(path, body, method="POST"):
+    # Send stable writes exactly once, without following redirects or retrying uploads.
+    upload = isinstance(body, bytes)
+    host = "uploads.github.com" if upload else "api.github.com"
+    headers = {"User-Agent": "fungi-app-release", "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+               "Content-Type": "application/octet-stream" if upload else "application/json"}
+    connection = http.client.HTTPSConnection(host, timeout=180)
+    try:
+        connection.request(method, f"/repos/{REPO}/{path}", body if upload else json.dumps(body), headers)
+        response = connection.getresponse()
+        require(response.status == (201 if method == "POST" else 200), f"{method} {path} returned {response.status}")
+        return json.load(response)
+    finally:
+        connection.close()
+
+
+def publish_stable(data, files):
+    tag = "v" + data["version"]
+    ref = "refs/tags/" + tag
+
+    def check_tag():
+        current = api("git/ref/tags/" + quote(tag, safe=""))
+        require(current["ref"] == ref and current["object"]["type"] == "commit"
+                and current["object"]["sha"] == SHA, "Stable tag moved")
+
+    def check_release(current, draft):
+        require(current["id"] == created["id"] and current["tag_name"] == tag
+                and current["draft"] is draft and current["prerelease"] is False, "Stable release changed")
+        require(current["body"] == notes, "Stable release notes changed")
+
+    available(data["version"])
+    require(context() == data, "Release inputs changed")
+    notes = stable_notes(data["version"])
+    require(digest(notes.encode()) == data["notes_digest"], "Changelog changed")
+    # Reserve once. Leave the tag and any draft for manual recovery on failure.
+    write("git/refs", {"ref": ref, "sha": SHA})
+    check_tag()
+    created = write("releases", {"tag_name": tag, "target_commitish": SHA, "name": tag,
+                                 "draft": True, "body": notes})
+    check_release(created, True)
+    require(not created["assets"], "Expected an empty draft")
+    path = f"releases/{int(created['id'])}"
+    for name, item in files.items():
+        content = Path(item["path"]).read_bytes()
+        require(digest(content) == item["digest"], "Staged asset changed")
+        write(f"{path}/assets?name={name}", content)
+
+    require(context() == data, "Release inputs changed")
+    check_tag()
+    ready = api(path)
+    check_release(ready, True)
+    uploaded = check_upload(ready, files, set())
+    # Recheck ordering after uploads. GitHub cannot make this check and publication atomic.
+    available(data["version"], draft_id=created["id"])
+    public = write(path, {"draft": False, "prerelease": False, "make_latest": "true"}, "PATCH")
+    check_release(public, False)
+    require(check_upload(public, files, set()) == uploaded, "Published assets changed")
+    check_tag()
+    # The Homebrew updater reads latest, so do not request it for a different release.
+    latest = api("releases/latest")
+    check_release(latest, False)
+    require(check_upload(latest, files, set()) == uploaded, "Latest assets changed")
+
+
 def main(command):
     require(os.environ["GITHUB_RUN_ATTEMPT"] == "1"
             and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == SHA,
@@ -306,10 +474,17 @@ def main(command):
         require(target in TARGETS, "Invalid target")
         return prepare(target, context()) if command == "prepare" else package(target)
     if command == "publish":
-        return publish(verify(context()))
+        data = context()
+        files = verify(data)
+        if CHANNEL == "stable":
+            return publish_stable(data, files)
+        return publish_nightly(files)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         if command == "plan":
-            print("plan=" + json.dumps(dict(plan(), core=snapshot())), file=output)
+            data = plan()
+            if CHANNEL == "stable":
+                available(data["version"])
+            print("plan=" + json.dumps(dict(data, core=snapshot())), file=output)
         elif command == "select":
             context()
             print("ids=" + select(), file=output)
