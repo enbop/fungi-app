@@ -127,13 +127,18 @@ def assets(release, expected):
     return result
 
 
+def stable_core_tag():
+    tag = Path("FUNGI_VERSION").read_text().removesuffix("\n")
+    require(re.fullmatch("v" + VERSION, tag), "Expected stable Core vX.Y.Z")
+    return tag
+
+
 def core_release():
     archives = {f"fungi-{t}.tar.gz" for t in (*TARGETS, "linux-aarch64")}
     checksums = {n + ".sha256" for n in archives if n != f"fungi-{ANDROID}.tar.gz"}
     expected = archives | checksums | {PROTO}
     if CHANNEL == "stable":
-        tag = Path("FUNGI_VERSION").read_text().removesuffix("\n")
-        require(re.fullmatch("v" + VERSION, tag), "Expected stable Core vX.Y.Z")
+        tag = stable_core_tag()
         require(core_api("")["id"] == CORE_ID, "Wrong Core repository")
         release = core_api(f"releases/tags/{tag}")
         require(release["tag_name"] == tag and release["published_at"]
@@ -242,6 +247,7 @@ def plan():
     data = dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
                 channel=CHANNEL, version=version)
     if CHANNEL == "stable":
+        require(stable_core_tag() == "v" + version.split("+")[0], "App version must match FUNGI_VERSION")
         data["notes_digest"] = digest(stable_notes(version).encode())
     return data
 

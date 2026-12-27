@@ -513,16 +513,22 @@ class StablePublishTests(unittest.TestCase):
 
     def test_plan_pins_only_stable_notes(self):
         with patch.object(n, "authorize", return_value=9), patch.object(Path, "read_text", side_effect=[
-                "version: 1.2.3+9", self.changelog, "version: 1.2.3+9"]):
+                "version: 1.2.3+9", "v1.2.3\n", self.changelog, "version: 1.2.3+9"]):
             with patch.object(n, "CHANNEL", "stable"):
                 self.assertEqual(n.plan()["notes_digest"], self.data["notes_digest"])
             with patch.object(n, "CHANNEL", "nightly"):
                 self.assertNotIn("notes_digest", n.plan())
 
+    def test_stable_version_must_match_pinned_core(self):
+        with patch.object(n, "CHANNEL", "stable"), patch.object(n, "authorize"), \
+                patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", "v1.2.2\n", self.changelog]):
+            with self.assertRaisesRegex(ValueError, "FUNGI_VERSION"):
+                n.plan()
+
     def test_invalid_section_blocks_plan_and_writes(self):
         for text in ("## [1.2.3+90]\nWrong build", self.changelog * 2, "## [1.2.3+9]\n \n## [1.2.3+8]\nEarlier"):
             with self.subTest(text=text), patch.object(n, "CHANNEL", "stable"), patch.object(n, "authorize"), \
-                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", text, text]):
+                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", "v1.2.3\n", text, text]):
                 with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
                     n.plan()
                 with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
@@ -536,7 +542,7 @@ class StablePublishTests(unittest.TestCase):
         for fence in ("```", "~~~"):
             text = f"{fence}markdown\n## [1.2.3+9]\nExample\n{fence}\n"
             with self.subTest(fence=fence), patch.object(n, "CHANNEL", "stable"), patch.object(n, "authorize"), \
-                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", text, text]):
+                    patch.object(Path, "read_text", side_effect=["version: 1.2.3+9", "v1.2.3\n", text, text]):
                 with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):
                     n.plan()
                 with self.assertRaisesRegex(ValueError, "CHANGELOG.md"):

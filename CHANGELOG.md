@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.8.1+7] - 2026-12-27
+
+### Changed
+
+- The redesigned interface brings local and remote services together in one directory, grouped by device.
+- Search for devices and services, filter by service status, and save services to Favorites.
+- From the directory, you can start a service, open a web service in your browser, or connect and copy the local address.
+- The Apply Service dialog now preselects the device you're viewing.
+
+### Fixed
+
+- You can stop local port forwarding even when its status is unconfirmed and the remote device is offline.
+
 ## [0.8.1+6] - 2026-11-17
 
 ### Security

@@ -22,10 +22,11 @@ Fungi App communicates with the underlying `fungi` binary via **gRPC**. The app 
 
 ## Versioning
 
-Fungi App currently tracks the `fungi` core release line directly.
+Stable App versions use `X.Y.Z+N`, for example `0.8.1+6`. The first three numbers
+match the Core release pinned in `FUNGI_VERSION`. The App build number `N`
+increases with every release, even when the Core version stays the same.
 
-- This app supports the Fungi `0.8.x` daemon API line and bundles `0.8.1`.
-- App releases include a build number, for example `0.8.1+6`.
+This app supports the Fungi `0.8.x` daemon API line and bundles `0.8.1`.
 
 ## Upgrading services to 0.8
 
