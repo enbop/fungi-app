@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:fungi_app/ui/widgets/community_recipes.dart';
 import 'package:fungi_app/ui/widgets/service_directory_model.dart';
 import 'sample_network.dart';
 
@@ -142,9 +143,12 @@ class _ApplyPreviewState extends State<ApplyPreview> {
                   },
                 )
               else ...[
+                const CommunityRecipesHeading(),
                 DropdownButtonFormField<String>(
                   initialValue: recipe,
-                  decoration: const InputDecoration(labelText: 'Recipe'),
+                  decoration: const InputDecoration(
+                    hintText: 'Choose a recipe',
+                  ),
                   items: [
                     for (final r in ['Redis', 'Grafana'])
                       DropdownMenuItem(value: r, child: Text(r)),

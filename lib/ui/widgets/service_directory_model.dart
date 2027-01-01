@@ -10,10 +10,26 @@ class DirectoryDevice {
     this.peer, {
     this.online = true,
     this.isLocal = false,
+    this.connectionNote,
+    this.servicesStale = false,
+    this.readError,
   });
 
   final String name, host, peer;
   final bool online, isLocal;
+  final String? connectionNote, readError;
+  final bool servicesStale;
+  String get offlineLabel => connectionNote ?? 'Offline';
+  String? get refreshIssue => !online
+      ? null
+      : servicesStale
+      ? 'Refresh failed'
+      : readError;
+  String? get serviceNote => !online
+      ? offlineLabel
+      : refreshIssue != null
+      ? 'Refresh failed'
+      : null;
 
   // Device labels may change while the user is browsing the directory.
   String get id => isLocal ? 'local' : 'remote::$peer';
@@ -85,6 +101,7 @@ class DirectoryService {
 
   String get status {
     if (!device.online ||
+        device.servicesStale ||
         starting ||
         (!running &&
             (state.trim().isEmpty ||
@@ -117,11 +134,78 @@ class DirectoryService {
           'remove' => 'Removing',
           _ => status,
         };
+}
 
-  bool matches(String input) {
-    final text =
-        '$name $reference ${displayName ?? ''} ${device.name} ${device.host} ${device.peer}'
-            .toLowerCase();
-    return input.toLowerCase().split(RegExp(r'[\s@]+')).every(text.contains);
+typedef DeviceIdPart = ({String text, bool highlighted});
+typedef DirectoryMatches = Map<DirectoryService, List<DeviceIdPart>>;
+
+/// Both views consume the same snapshot. An empty list is a name-only hit.
+DirectoryMatches searchDirectory(
+  Iterable<DirectoryService> services,
+  String input, {
+  bool includeDeviceIds = false,
+}) {
+  final terms = input
+      .trim()
+      .split(RegExp(r'[\s@]+'))
+      .where((t) => t.isNotEmpty)
+      .toSet();
+  final matches = <DirectoryService, List<DeviceIdPart>>{};
+  final snippets = <String, List<DeviceIdPart>>{};
+  for (final s in services) {
+    final peer = s.device.peer;
+    // With no alias or hostname the native adapter uses the ID as a label.
+    // The same fallback can also appear in the qualified reference.
+    final reference = s.reference.endsWith('@$peer')
+        ? s.reference.substring(0, s.reference.length - peer.length - 1)
+        : s.reference;
+    final names = [
+      s.name,
+      if (s.displayName != null) s.displayName!,
+      if (s.device.name != peer) s.device.name,
+      if (reference != peer) reference,
+    ].join(' ').toLowerCase();
+    if (terms.every(
+      (term) =>
+          names.contains(term.toLowerCase()) ||
+          (includeDeviceIds && peer.contains(term)),
+    )) {
+      matches[s] = includeDeviceIds
+          ? snippets.putIfAbsent(peer, () => _idSnippet(peer, terms))
+          : const [];
+    }
   }
+  return matches;
+}
+
+/// Keep every literal hit (including overlaps), with a few characters of
+/// context. A long match can wrap, so the actual query is never elided.
+List<DeviceIdPart> _idSnippet(String peer, Set<String> terms) {
+  final marked = List.filled(peer.length, false);
+  for (final term in terms) {
+    var start = peer.indexOf(term);
+    while (start >= 0) {
+      marked.fillRange(start, start + term.length, true);
+      start = peer.indexOf(term, start + 1);
+    }
+  }
+  if (!marked.contains(true)) return const [];
+  const context = 3;
+  final parts = <DeviceIdPart>[];
+  for (int i = 0; i < peer.length;) {
+    final start = i;
+    final hit = marked[i++];
+    while (i < peer.length && marked[i] == hit) {
+      i++;
+    }
+    var text = peer.substring(start, i);
+    final left = start == 0 ? 0 : context;
+    final right = i == peer.length ? 0 : context;
+    if (!hit && text.length > left + right + 1) {
+      text =
+          '${peer.substring(start, start + left)}…${peer.substring(i - right, i)}';
+    }
+    parts.add((text: text, highlighted: hit));
+  }
+  return parts;
 }

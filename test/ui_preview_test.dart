@@ -7,6 +7,56 @@ import 'package:fungi_app/preview/sample_network.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
 
 void main() {
+  testWidgets('mobile search stays aligned and keeps its touch area', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 844);
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    await t.pumpWidget(const FungiPreview());
+    await t.pumpAndSettle();
+    final field = find.byType(TextField);
+    final filter = find.byTooltip('Filter and sort');
+    final fill = find.byKey(const ValueKey('search-fill'));
+    final rect = t.getRect(fill);
+    expect(rect.height, 48);
+    expect(t.getSize(field).height, 52);
+    expect(rect.center, t.getCenter(field));
+    expect(rect.center.dy, t.getCenter(filter).dy);
+    for (final edge in [
+      rect.topCenter - const Offset(0, 1),
+      rect.bottomCenter + const Offset(0, 1),
+    ]) {
+      await t.tapAt(edge);
+      await t.pumpAndSettle();
+      expect(t.testTextInput.isVisible, isTrue);
+      await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+      expect(t.testTextInput.isVisible, isFalse);
+      expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    }
+    await t.tap(field);
+    await t.pumpAndSettle();
+    t.testTextInput.enterText('grafana');
+    await t.pumpAndSettle();
+    expect(find.text('Grafana'), findsWidgets);
+    expect(t.getRect(fill).height, rect.height);
+    await t.tap(find.byTooltip('Clear search'));
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, isEmpty);
+    await t.tap(filter);
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(CheckedPopupMenuItem<String>, 'Stopped'));
+    await t.pumpAndSettle();
+    expect(find.text('Grafana'), findsNothing);
+    t.view.physicalSize = const Size(320, 640);
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    await t.pumpAndSettle();
+    expect(t.getSize(fill).height, greaterThan(rect.height));
+    expect(t.getCenter(field).dy, t.getCenter(filter).dy);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('desktop toolbar shares one row and adapts to the detail pane', (
     tester,
   ) async {
@@ -38,6 +88,7 @@ void main() {
       findsNothing,
     );
     expect(tester.getSize(search).width, lessThanOrEqualTo(360));
+    expect(tester.getSize(search).height, tester.getSize(statuses).height);
     expect(
       tester.getCenter(statuses).dy,
       closeTo(tester.getCenter(search).dy, 1),
@@ -202,7 +253,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Home server').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Apply service'));
+    await tester.tap(find.byTooltip('Add device or service'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add service'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Review'));
     await tester.pumpAndSettle();
@@ -238,7 +291,7 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Disconnect'));
     await tester.pumpAndSettle();
     expect(disconnect, findsNothing);
-    expect(find.textContaining('Device offline'), findsOneWidget);
+    expect(find.text('These details may be out of date.'), findsOneWidget);
   });
 
   testWidgets('phone device picker, offline detail and back keep scope', (
@@ -268,10 +321,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Archive NAS'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Offline · Last known'), findsOneWidget);
+    expect(find.text('Offline · 3 services'), findsOneWidget);
+    expect(find.textContaining('Last known'), findsNothing);
     await tester.tap(find.text('Archive Share'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Device offline'), findsOneWidget);
+    expect(find.text('These details may be out of date.'), findsOneWidget);
     expect(find.byType(NavigationBar), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

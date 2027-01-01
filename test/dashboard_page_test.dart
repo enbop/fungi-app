@@ -22,11 +22,49 @@ class _TestController extends FungiController {
   // ignore: must_call_super
   void onInit() {}
 
+  @override
+  Future<List<RecipeSummary>> listServiceRecipes({
+    bool refresh = false,
+  }) async => [RecipeSummary(id: 'sample', name: 'Sample')];
+
+  @override
+  Future<RecipeDetail> getServiceRecipeDetail({
+    required String recipeId,
+    bool refresh = false,
+  }) async => RecipeDetail(
+    summary: RecipeSummary(id: recipeId, name: 'Sample'),
+  );
+
   int generation = 0;
   @override
   Object get sessionKey => (generation, super.sessionKey);
 
   int retries = 0;
+  int remoteRefreshes = 0;
+  final retryTargets = <String?>[];
+  VoidCallback? retryOutcome;
+  int localRefreshes = 0;
+  final refreshDone = Completer<void>();
+
+  @override
+  Future<void> refreshLocalServicesData() async {
+    localRefreshes++;
+  }
+
+  @override
+  Future<void> retryRemoteServices({String? peerId}) async {
+    remoteRefreshes++;
+    retryTargets.add(peerId);
+    if (retryOutcome != null) {
+      retryOutcome!();
+      return;
+    }
+    await refreshDone.future;
+    peerDeviceServices['second'] = [
+      LocalServiceView.fromJson({'name': 'new-service', 'running': true}),
+    ];
+  }
+
   @override
   Future<void> retryConnection() async {
     retries++;
@@ -213,6 +251,322 @@ void main() {
 
   const id = 'remote::second::cache';
   final row = find.byKey(const ValueKey(id));
+  testWidgets('pull on an empty list refreshes the directory once', (t) async {
+    final c = await home(t, 390);
+    c.peerRemoteServices.clear();
+    c.peerDeviceServices.clear();
+    c.localServices.clear();
+    await t.pumpAndSettle();
+    await t.drag(find.byType(CustomScrollView), const Offset(0, 520));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 250));
+    expect(c.remoteRefreshes, 1);
+    await t.tap(find.byTooltip('Refresh services'));
+    await t.pump();
+    expect(c.remoteRefreshes, 1);
+    expect(c.localRefreshes, 1);
+    c.refreshDone.complete();
+    await t.pumpAndSettle();
+    expect(find.text('new-service'), findsOneWidget);
+  });
+
+  testWidgets('disconnected peers stay local to their device status', (
+    t,
+  ) async {
+    final c = await home(t, 1200);
+    c.peerConnections.clear();
+    c.peerDeviceServicesErrors['second'] = 'unreachable';
+    c.checkingConnections.value = true;
+    await t.pump();
+    expect(find.text('Checking…'), findsWidgets);
+    expect(find.text('Offline'), findsNothing);
+    c.checkingConnections.value = false;
+    await t.pumpAndSettle();
+    expect(find.text('Offline'), findsWidgets);
+    expect(find.text('Retry remote'), findsNothing);
+    expect(row, findsOneWidget);
+
+    c.peerConnections['second'] = [ConnectionSnapshot()];
+    await t.pumpAndSettle();
+    expect(find.text('Retry remote'), findsNothing);
+    expect(find.text('Home · Refresh failed'), findsOneWidget);
+    await t.tap(row);
+    await t.pumpAndSettle();
+    expect(find.text('Retry remote'), findsOneWidget);
+    expect(
+      t.widget<TextButton>(find.widgetWithText(TextButton, 'Stop')).onPressed,
+      isNull,
+    );
+    c.nodeManagementLoading.value = true;
+    await t.pump();
+    final retry = find.widgetWithText(TextButton, 'Retry remote');
+    expect(t.widget<TextButton>(retry).onPressed, isNull);
+    c.nodeManagementError.value = 'Could not check connections.';
+    c.peerDeviceServicesErrors.clear();
+    c.nodeManagementLoading.value = false;
+    await t.pumpAndSettle();
+    expect(find.text('Unknown'), findsWidgets);
+    expect(
+      t.widget<TextButton>(find.widgetWithText(TextButton, 'Stop')).onPressed,
+      isNull,
+    );
+    c.nodeManagementLoading.value = true;
+    await t.pump();
+    expect(t.widget<TextButton>(retry).onPressed, isNull);
+    c.nodeManagementError.value = '';
+    c.nodeManagementLoading.value = false;
+    await t.pumpAndSettle();
+    expect(find.text('Retry remote'), findsNothing);
+    expect(
+      t.widget<TextButton>(find.widgetWithText(TextButton, 'Stop')).onPressed,
+      isNotNull,
+    );
+  });
+
+  for (final width in [390.0, 1200.0]) {
+    testWidgets('one local retry in a single-device directory at $width', (
+      t,
+    ) async {
+      final c = await home(t, width);
+      c.addressBook.clear();
+      c.localServicesError.value = 'read failed';
+      await t.pumpAndSettle();
+      await tap(t, find.byKey(const ValueKey('local::next')));
+      final retry = find.text('Retry local');
+      expect(retry, findsOneWidget);
+      await tap(t, retry);
+      expect(c.localRefreshes, 1);
+      expect(c.remoteRefreshes, 0);
+      c.localServicesError.value = '';
+      await t.pumpAndSettle();
+      expect(retry, findsNothing);
+    });
+
+    testWidgets('mixed peer failures and targeted retries at $width', (
+      t,
+    ) async {
+      final c = await home(t, width);
+      c.addressBook.addAll([
+        DeviceInfo(peerId: 'other', name: 'Office'),
+        DeviceInfo(peerId: 'cold', name: 'Archive'),
+      ]);
+      c.peerConnections['other'] = [ConnectionSnapshot()];
+      for (final peer in ['other', 'cold']) {
+        c.peerDeviceServices[peer] = [
+          LocalServiceView.fromJson({'name': 'files-$peer', 'running': true}),
+        ];
+      }
+      c.peerDeviceServicesErrors['second'] = 'timeout';
+      c.peerDeviceServicesErrors['cold'] = 'timeout';
+      await t.pumpAndSettle();
+      final retry = find.text('Retry remote');
+      final homeBranch = find.byKey(const ValueKey('branch-remote::second'));
+      final offlineCaption = find.descendant(
+        of: find.byType(CustomScrollView),
+        matching: find.text(width < 880 ? 'Offline · 1 service' : 'Offline'),
+      );
+      Future<void> checkPanel(String status) async {
+        await tap(t, find.byTooltip('Device details'));
+        expect(find.textContaining('$status · 1 service ·'), findsOneWidget);
+        expect(find.textContaining('Last known'), findsNothing);
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+      }
+
+      expect(find.text('Archive · Offline'), findsOneWidget);
+      expect(find.text('Home · Refresh failed'), findsOneWidget);
+      expect(find.textContaining('Last known'), findsNothing);
+      expect(retry, findsNothing);
+      await tap(t, find.byKey(const ValueKey('remote::cold::files-cold')));
+      expect(find.text('These details may be out of date.'), findsOneWidget);
+      expect(retry, findsNothing);
+      await tap(t, find.byKey(const ValueKey('remote::other::files-other')));
+      expect(find.textContaining('Last known'), findsNothing);
+      expect(retry, findsNothing);
+      if (width < 880) {
+        await tap(t, find.text('All services'));
+        await tap(t, find.text('Archive'));
+        expect(offlineCaption, findsOneWidget);
+        await checkPanel('Offline');
+        expect(retry, findsNothing);
+        await tap(t, find.text('Archive'));
+        await tap(t, find.text('Home'));
+      } else {
+        await tap(t, find.byKey(const ValueKey('branch-remote::cold')));
+        expect(offlineCaption, findsOneWidget);
+        await checkPanel('Offline');
+        expect(retry, findsNothing);
+        await tap(t, homeBranch);
+      }
+      expect(retry, findsOneWidget);
+      expect(find.textContaining('Last known'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(CustomScrollView),
+          matching: find.text('Refresh failed'),
+        ),
+        findsOneWidget,
+      );
+      await checkPanel('Refresh failed');
+      await tap(t, row);
+      expect(find.text('These details may be out of date.'), findsOneWidget);
+      expect(retry, findsOneWidget);
+      await tap(t, row);
+      c.retryOutcome = () =>
+          c.peerDeviceServicesErrors['second'] = 'timeout again';
+      await tap(t, retry);
+      expect(retry, findsOneWidget);
+      expect(row, findsOneWidget);
+      expect(offlineCaption, findsNothing);
+      c.retryOutcome = () => c.peerConnections.remove('second');
+      await tap(t, retry);
+      expect(retry, findsNothing);
+      expect(offlineCaption, findsOneWidget);
+      expect(find.textContaining('Last known'), findsNothing);
+      expect(row, findsOneWidget);
+      expect(c.retryTargets, ['second', 'second']);
+      expect(c.localRefreshes, 0);
+      c.peerConnections['second'] = [ConnectionSnapshot()];
+      await t.pumpAndSettle();
+      c.retryOutcome = () => c.peerDeviceServicesErrors.remove('second');
+      await tap(t, retry);
+      expect(retry, findsNothing);
+      expect(row, findsOneWidget);
+      expect(find.textContaining('Last known'), findsNothing);
+      expect(c.retryTargets, ['second', 'second', 'second']);
+    });
+  }
+
+  testWidgets('a device picked after a refresh uses the current connection', (
+    t,
+  ) async {
+    final c = await home(t, 390);
+    c.peerConnections.clear();
+    c.checkingConnections.value = true;
+    await t.pump();
+    await t.tap(find.text('All services'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    c.checkingConnections.value = false;
+    c.peerConnections['second'] = [ConnectionSnapshot()];
+    await t.pump();
+    await tap(
+      t,
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Home'),
+      ),
+    );
+    expect(find.textContaining('Checking'), findsNothing);
+    expect(find.textContaining('Online · 1 service'), findsOneWidget);
+    c.peerDeviceServices.clear();
+    c.peerRemoteServices.clear();
+    c.peerConnections.clear();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Last known'), findsNothing);
+    expect(find.text('No service list available.'), findsOneWidget);
+  });
+
+  testWidgets(
+    'desktop row toggles once, arrows preserve navigation and search',
+    (t) async {
+      final c = await home(t, 1200);
+      final branch = find.byKey(const ValueKey('branch-remote::second'));
+      final child = find.descendant(
+        of: find.ancestor(of: branch, matching: find.byType(ListView)),
+        matching: find.text('cache'),
+      );
+      void check(bool open) {
+        expect(t.widget<Semantics>(branch).properties.expanded, open);
+        expect(
+          find.byTooltip('${open ? 'Collapse' : 'Expand'} Home'),
+          findsOneWidget,
+        );
+        expect(child, open ? findsOneWidget : findsNothing);
+      }
+
+      check(false);
+      await tap(t, find.byTooltip('Expand Home'));
+      check(true);
+      expect(find.text('next'), findsOneWidget);
+      await tap(t, branch);
+      check(false);
+      expect(find.text('next'), findsNothing);
+      await tap(t, branch);
+      check(true);
+      final title = find.descendant(of: branch, matching: find.text('Home'));
+      final focus = Focus.of(t.element(title));
+      focus.requestFocus();
+      await t.pumpAndSettle();
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      check(false);
+      expect(focus.hasPrimaryFocus, isTrue);
+      await t.sendKeyEvent(LogicalKeyboardKey.space);
+      await t.pumpAndSettle();
+      check(true);
+      expect(focus.hasPrimaryFocus, isTrue);
+      await tap(t, child);
+      expect(find.text('cache@Home'), findsOneWidget);
+      await t.tapAt(t.getTopRight(branch) + const Offset(-20, 24));
+      await t.pumpAndSettle();
+      check(false);
+      expect(find.text('cache@Home'), findsOneWidget);
+      await tap(t, find.byTooltip('Expand Home'));
+      check(true);
+      await tap(t, find.byTooltip('Collapse Home'));
+      check(false);
+      c.peerDeviceServicesErrors['second'] = 'timeout';
+      await t.pumpAndSettle();
+      check(false);
+      await t.enterText(find.byType(TextField), 'cache');
+      await t.pumpAndSettle();
+      check(true);
+      await tap(t, find.byTooltip('Collapse Home'));
+      check(false);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        'cache',
+      );
+      await tap(t, find.byTooltip('Expand Home'));
+      check(true);
+      await t.enterText(find.byType(TextField), '');
+      await t.pumpAndSettle();
+      check(false);
+    },
+  );
+
+  testWidgets('manual refresh can finish after the directory unmounts', (
+    t,
+  ) async {
+    final c = await home(t, 1200);
+    await t.tap(find.byTooltip('Refresh services'));
+    await t.pump();
+    expect(c.remoteRefreshes, 1);
+    await t.pumpWidget(const SizedBox());
+    c.refreshDone.complete();
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('a disconnected daemon disables pull and manual refresh', (
+    t,
+  ) async {
+    final c = await home(t, 390);
+    c.daemonConnectionState.value = DaemonConnectionState.failed;
+    await t.pumpAndSettle();
+    expect(find.byType(RefreshIndicator), findsNothing);
+    expect(
+      t
+          .widget<IconButton>(
+            find.widgetWithIcon(IconButton, Icons.refresh).first,
+          )
+          .onPressed,
+      isNull,
+    );
+    expect(c.remoteRefreshes, 0);
+  });
+
   testWidgets('same daemon remount preserves additions and removals', (
     t,
   ) async {
@@ -328,7 +682,7 @@ void main() {
       c.peerConnections.clear();
       await tester.pumpAndSettle();
       await tap(tester, row);
-      expect(find.textContaining('Device offline'), findsOneWidget);
+      expect(find.text('These details may be out of date.'), findsOneWidget);
       expect(find.textContaining('127.0.0.1:15432'), findsNothing);
       final primary = find.ancestor(
         of: find.text(unconfirmed ? 'Open' : 'Copy address'),
@@ -645,13 +999,111 @@ void main() {
     expect(find.textContaining('Check clipboard access'), findsOneWidget);
   });
 
+  for (final width in [320.0, 1200.0]) {
+    testWidgets('anchored Add menu opens both existing flows at $width', (
+      t,
+    ) async {
+      await home(t, width);
+      const tooltip = 'Add device or service';
+      final add = find.byTooltip(tooltip);
+      final anchor = t.getRect(add);
+      expect(t.getSemantics(add).tooltip, tooltip);
+      await tap(t, add);
+      expect(find.bySemanticsLabel('Add device'), findsOneWidget);
+      expect(find.bySemanticsLabel('Add service'), findsOneWidget);
+      final first = t.getRect(find.text('Add device'));
+      expect(first.top, greaterThanOrEqualTo(anchor.bottom));
+      expect(first.right, lessThanOrEqualTo(width));
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.text('Add service'), findsNothing);
+      expect(find.text('Discover via mDNS'), findsNothing);
+
+      await tap(t, add);
+      await tap(t, find.text('Add device'));
+      expect(find.text('Discover via mDNS'), findsOneWidget);
+      await tap(t, find.byTooltip('Close'));
+      await tap(t, add);
+      await tap(t, find.text('Add service'));
+      expect(find.text('Add service'), findsOneWidget);
+      expect(find.text('Community recipes'), findsOneWidget);
+      expect(find.text('sample'), findsOneWidget);
+      expect(find.text('Choose service file'), findsNothing);
+      await t.ensureVisible(find.text('Service file'));
+      await t.pumpAndSettle();
+      await tap(t, find.text('Service file'));
+      expect(find.text('Choose service file'), findsOneWidget);
+      await tap(t, find.text('Recipe'));
+      expect(find.text('sample'), findsOneWidget);
+    });
+  }
+
+  for (final width in [390.0, 1200.0]) {
+    testWidgets('Community recipes info keeps the service draft at $width', (
+      t,
+    ) async {
+      await home(t, width);
+      final launches = <MethodCall>[];
+      final messenger = t.binding.defaultBinaryMessenger;
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      messenger.setMockMethodCallHandler(launcher, (call) async {
+        launches.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(launcher, null));
+      await tap(t, find.byTooltip('Add device or service'));
+      await tap(t, find.text('Add service'));
+      final target = find.byKey(const ValueKey('apply-target'));
+      await tap(t, target);
+      await tap(t, find.text('Home').last);
+      final name = find.byKey(const ValueKey('apply-name'));
+      await t.enterText(name, 'my-service');
+      final info = find.byTooltip('About community recipes');
+      await t.ensureVisible(info);
+      await t.pumpAndSettle();
+      await tap(t, info);
+      expect(
+        find.text(
+          'Ready-to-use service templates shared by the Fungi community. '
+          'Explore their source code, contribute your own recipes, and review permissions before use.',
+        ),
+        findsOneWidget,
+      );
+      expect(launches, isEmpty);
+      expect(
+        t.getSemantics(find.text('View on GitHub')),
+        isSemantics(
+          isLink: true,
+          isButton: false,
+          hasTapAction: true,
+          label: 'View on GitHub',
+        ),
+      );
+      await tap(t, find.text('View on GitHub'));
+      expect(launches.single.method, 'launch');
+      final args = launches.single.arguments as Map;
+      expect(args['url'], 'https://github.com/enbop/fungi-service-recipes');
+      expect(args['useWebView'], isFalse);
+      expect(args['useSafariVC'], isFalse);
+      await t.sendKeyEvent(LogicalKeyboardKey.escape);
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(t.state<FormFieldState<String>>(target).value, 'second');
+      expect(t.widget<TextField>(name).controller!.text, 'my-service');
+      expect(find.text('Apply to Device'), findsOneWidget);
+      await tap(t, find.text('Service file'));
+      expect(info, findsNothing);
+      expect(launches, hasLength(1));
+    });
+  }
+
   testWidgets('remote apply fits long device names at 320', (t) async {
     final c = await home(t, 320);
     const label = 'engineering-data-warehouse-east-production';
     c.addressBook.add(DeviceInfo(peerId: 'prod', name: label));
     await t.pumpAndSettle();
-    await tap(t, find.byTooltip('Apply service'));
-    await tap(t, find.widgetWithText(ChoiceChip, 'Remote'));
+    await tap(t, find.byTooltip('Add device or service'));
+    await tap(t, find.text('Add service'));
     await t.ensureVisible(find.text('Target device'));
     await t.pumpAndSettle();
     await tap(t, find.byType(DropdownButtonFormField<String>).first);
