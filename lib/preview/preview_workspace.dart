@@ -255,7 +255,7 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
             content: Text(
               device.online
                   ? 'Sample services refreshed for ${device.name}'
-                  : 'Still offline. Showing last known services.',
+                  : 'Still offline.',
             ),
           ),
         );
@@ -366,9 +366,7 @@ class _PreviewWorkspaceState extends State<PreviewWorkspace> {
               subtitle: SelectableText(d.peer),
             ),
             ListTile(
-              title: Text(
-                d.online ? 'View services' : 'View last known services',
-              ),
+              title: const Text('View services'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => chooseDevice(d),
             ),

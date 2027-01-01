@@ -1,6 +1,6 @@
-import 'package:flutter/gestures.dart' show kDoubleTapTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'directory_overlays.dart';
 import 'service_directory_model.dart';
 import 'service_icon.dart';
 import 'workspace_clipboard.dart';
@@ -23,6 +23,8 @@ class ServiceDirectory extends StatefulWidget {
     this.devicePageBuilder,
     this.onAddDevice,
     this.onInspectDevice,
+    this.onRefresh,
+    this.onRetryDevice,
     this.localStatus,
     this.warning,
   });
@@ -40,6 +42,8 @@ class ServiceDirectory extends StatefulWidget {
   final Widget? empty;
   final Future<DirectoryDevice?> Function()? onAddDevice;
   final ValueChanged<DirectoryDevice>? onInspectDevice;
+  final RefreshCallback? onRefresh;
+  final ValueChanged<DirectoryDevice>? onRetryDevice;
   // Hosts with their own navigation can embed just the Services tab.
   final Widget Function(ValueChanged<DirectoryDevice>)? devicePageBuilder;
 
@@ -64,6 +68,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   bool confirming = false;
   final quickBusy = <String>{};
   String filter = 'All';
+  bool includeDeviceIds = false;
+  bool searchOptionsOpen = false;
+  final searchGroup = FocusNode();
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final listScroll = ScrollController();
@@ -89,6 +96,8 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   }
 
   bool get searching => search.text.trim().isNotEmpty;
+  DirectoryDevice? get retryScope =>
+      searching || favorites ? null : scope ?? devices.singleOrNull;
 
   @override
   void didUpdateWidget(ServiceDirectory oldWidget) {
@@ -109,19 +118,31 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     listScroll.dispose();
     search.dispose();
     searchFocus.dispose();
+    searchGroup.dispose();
     super.dispose();
   }
 
-  void chooseDevice(DirectoryDevice? device, {bool starred = false}) {
-    searchFocus.unfocus();
+  void chooseDevice(
+    DirectoryDevice? device, {
+    bool starred = false,
+    bool expand = true,
+  }) {
+    searchGroup.unfocus();
     if (listScroll.hasClients) listScroll.jumpTo(0);
     setState(() {
       devicesPage = false;
       scope = device;
       favorites = starred;
       selected = null;
-      if (device != null) expanded.add(device);
+      if (device != null) {
+        if (expand) {
+          expanded.add(device);
+        } else {
+          expanded.remove(device);
+        }
+      }
       search.clear();
+      includeDeviceIds = false;
       collapsedMatches.clear();
       filter = 'All';
     });
@@ -161,6 +182,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     final wide = size.width >= 880 && size.height >= 480;
     const mobileBarHeight = 68.0;
     final showDetail = selected != null && !devicesPage;
+    final matches = searching
+        ? searchDirectory(
+            services,
+            search.text,
+            includeDeviceIds: includeDeviceIds,
+          )
+        : null;
     void focusSearch() {
       setState(() {
         devicesPage = false;
@@ -192,7 +220,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             child: Row(
               children: [
                 if (wide) ...[
-                  SizedBox(width: 236, child: tree()),
+                  SizedBox(width: 236, child: tree(matches)),
                   const VerticalDivider(width: 1),
                 ],
                 Expanded(
@@ -220,6 +248,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                                 key: const ValueKey('service-list'),
                                 child: directoryList(
                                   wide,
+                                  matches,
                                   sidePanel: sidePanel,
                                 ),
                               ),
@@ -271,13 +300,10 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     );
   }
 
-  Widget tree() {
+  Widget tree(DirectoryMatches? matches) {
     final groups = <DirectoryDevice, List<DirectoryService>>{};
-    final query = search.text.trim();
-    for (final service in services) {
-      if (query.isEmpty || service.matches(query)) {
-        (groups[service.device] ??= []).add(service);
-      }
+    for (final service in matches?.keys ?? services) {
+      (groups[service.device] ??= []).add(service);
     }
     return ListView(
       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -323,39 +349,53 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             ],
           ),
         ),
-        for (final d in devices) ...branch(d, groups[d] ?? []),
+        for (final d in devices) ...branch(d, groups[d] ?? [], matches),
       ],
     );
   }
 
-  List<Widget> branch(DirectoryDevice d, List<DirectoryService> children) {
+  List<Widget> branch(
+    DirectoryDevice d,
+    List<DirectoryService> children,
+    DirectoryMatches? matches,
+  ) {
     if (searching && children.isEmpty) return [];
     final open = searching
         ? !collapsedMatches.contains(d)
         : expanded.contains(d);
     if (open) children.sort((a, b) => a.order.compareTo(b.order));
+    void toggle() => setState(() {
+      final group = searching ? collapsedMatches : expanded;
+      if (!group.remove(d)) group.add(d);
+    });
+    final active = d == scope && !searching && !favorites && !devicesPage;
     return [
-      ListTile(
-        contentPadding: const EdgeInsets.only(left: 4, right: 16),
-        horizontalTitleGap: 4,
-        leading: IconButton(
-          tooltip: '${open ? 'Collapse' : 'Expand'} ${deviceLabel(d)}',
-          icon: Icon(open ? Icons.expand_more : Icons.chevron_right),
-          onPressed: () => setState(() {
-            final group = searching ? collapsedMatches : expanded;
-            if (!group.remove(d)) group.add(d);
-          }),
+      Semantics(
+        key: ValueKey('branch-${d.id}'),
+        expanded: open,
+        child: ListTile(
+          contentPadding: const EdgeInsets.only(left: 4, right: 16),
+          horizontalTitleGap: 4,
+          leading: IconButton(
+            tooltip: '${open ? 'Collapse' : 'Expand'} ${deviceLabel(d)}',
+            icon: Icon(open ? Icons.expand_more : Icons.chevron_right),
+            onPressed: toggle,
+          ),
+          title: Text(deviceLabel(d)),
+          subtitle: withIdMatch(
+            deviceNote(d),
+            d.peer,
+            matches?[children.firstOrNull],
+          ),
+          trailing: Text(
+            '${children.length}',
+            style: TextStyle(color: secondaryTextColor),
+          ),
+          selected: active,
+          // A disclosure arrow never navigates. Toggling the current branch
+          // also preserves the service, filter, scroll position and focus.
+          onTap: active ? toggle : () => chooseDevice(d, expand: !open),
         ),
-        title: Text(deviceLabel(d)),
-        subtitle: d.isLocal ? widget.localStatus : null,
-        trailing: Text(
-          widget.onInspectDevice != null && !d.online
-              ? 'Offline'
-              : '${children.length}',
-          style: TextStyle(color: secondaryTextColor),
-        ),
-        selected: d == scope && !searching && !favorites,
-        onTap: () => chooseDevice(d),
       ),
       if (open)
         for (final s in children)
@@ -393,77 +433,84 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     ];
   }
 
+  Widget? deviceNote(DirectoryDevice? device) {
+    final note = device?.serviceNote;
+    if (note != null) return Text(note);
+    return device?.isLocal == true ? widget.localStatus : null;
+  }
+
   Future<void> switchScope() async {
     searchFocus.unfocus();
     final choice =
-        await showModalBottomSheet<
+        await showDirectoryPanel<
           ({DirectoryDevice? device, bool starred, bool add})
         >(
-          context: context,
-          useSafeArea: true,
-          isScrollControlled: true,
-          showDragHandle: true,
-          builder: (sheet) {
-            Widget option(
-              String label,
-              IconData icon, {
-              DirectoryDevice? device,
-              bool starred = false,
-            }) {
-              final active =
-                  !searching && scope == device && favorites == starred;
-              return ListTile(
-                leading: Icon(icon),
-                title: Text(label),
-                selected: active,
-                subtitle: device?.isLocal == true
-                    ? widget.localStatus
-                    : device?.online == false
-                    ? const Text('Offline')
-                    : null,
-                trailing: active ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(sheet, (
-                  device: device,
-                  starred: starred,
-                  add: false,
-                )),
-              );
-            }
+          context,
+          Builder(
+            builder: (sheet) {
+              Widget option(
+                String label,
+                IconData icon, {
+                DirectoryDevice? device,
+                bool starred = false,
+              }) {
+                final active =
+                    !searching && scope == device && favorites == starred;
+                return ListTile(
+                  leading: Icon(icon),
+                  title: Text(label),
+                  selected: active,
+                  subtitle: deviceNote(device),
+                  trailing: active ? const Icon(Icons.check) : null,
+                  onTap: () => Navigator.pop(sheet, (
+                    device: device,
+                    starred: starred,
+                    add: false,
+                  )),
+                );
+              }
 
-            return SafeArea(
-              top: false,
-              child: ListView(
-                shrinkWrap: true,
-                children: [
-                  option('All services', Icons.list_alt_outlined),
-                  option('Favorites', Icons.star_outline, starred: true),
-                  if (widget.onAddDevice != null)
-                    ListTile(
-                      leading: const Icon(Icons.add),
-                      title: const Text('Add device'),
-                      onTap: () => Navigator.pop(sheet, (
-                        device: null,
-                        starred: false,
-                        add: true,
-                      )),
-                    ),
-                  const Divider(),
-                  for (final device in devices)
-                    option(
-                      deviceLabel(device),
-                      device.isLocal ? Icons.phone_android : Icons.dns_outlined,
-                      device: device,
-                    ),
-                ],
-              ),
-            );
-          },
+              return SafeArea(
+                top: false,
+                child: ListView(
+                  shrinkWrap: true,
+                  children: [
+                    option('All services', Icons.list_alt_outlined),
+                    option('Favorites', Icons.star_outline, starred: true),
+                    if (widget.onAddDevice != null)
+                      ListTile(
+                        leading: const Icon(Icons.add),
+                        title: const Text('Add device'),
+                        onTap: () => Navigator.pop(sheet, (
+                          device: null,
+                          starred: false,
+                          add: true,
+                        )),
+                      ),
+                    const Divider(),
+                    for (final device in devices)
+                      option(
+                        deviceLabel(device),
+                        device.isLocal
+                            ? Icons.phone_android
+                            : Icons.dns_outlined,
+                        device: device,
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          showDragHandle: true,
         );
     if (mounted && choice != null) {
       if (choice.add) {
         await addDevice();
       } else {
-        chooseDevice(choice.device, starred: choice.starred);
+        final current = devices.where((d) => d == choice.device).firstOrNull;
+        if (choice.device == null || current != null) {
+          chooseDevice(current, starred: choice.starred);
+        }
       }
     }
   }
@@ -473,8 +520,79 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     setState(() {
       selected = null;
       collapsedMatches.clear();
+      if (value.trim().isEmpty) includeDeviceIds = false;
       filter = 'All';
     });
+  }
+
+  Widget searchOptions(double size) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox.square(
+      key: const ValueKey('search-options'),
+      dimension: size,
+      child: directoryMenu<bool>(
+        context: context,
+        tooltip: 'Search options',
+        icon: Icon(
+          Icons.more_horiz,
+          size: 21,
+          color: includeDeviceIds ? colors.primary : secondaryTextColor,
+        ),
+        // Keep the anchor mounted when the menu takes focus from an empty field.
+        onOpened: () => setState(() => searchOptionsOpen = true),
+        onCanceled: () => setState(() => searchOptionsOpen = false),
+        onSelected: (enabled) {
+          if (listScroll.hasClients) listScroll.jumpTo(0);
+          setState(() {
+            searchOptionsOpen = false;
+            includeDeviceIds = enabled;
+            selected = null;
+            collapsedMatches.clear();
+          });
+          searchFocus.requestFocus();
+        },
+        itemBuilder: (_) => [
+          DirectoryCheckboxItem(
+            context: context,
+            checked: includeDeviceIds,
+            label: 'Include device IDs',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? withIdMatch(Widget? label, String peer, List<DeviceIdPart>? parts) {
+    if (parts == null || parts.isEmpty) return label;
+    final theme = Theme.of(context);
+    final highlight = TextStyle(
+      color: theme.colorScheme.onPrimary,
+      backgroundColor: theme.colorScheme.primary,
+      fontWeight: FontWeight.bold,
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ?label,
+        Text.rich(
+          TextSpan(
+            text: 'ID ',
+            children: [
+              for (final part in parts)
+                TextSpan(
+                  text: part.text,
+                  style: part.highlighted ? highlight : null,
+                ),
+            ],
+          ),
+          semanticsLabel:
+              'Device ID $peer. Matched ${parts.where((p) => p.highlighted).map((p) => p.text).join(', ')}',
+          textDirection: TextDirection.ltr,
+          style: theme.textTheme.bodySmall?.copyWith(color: secondaryTextColor),
+        ),
+      ],
+    );
   }
 
   // Keep secondary text readable on both the surface and the tinted search field.
@@ -485,53 +603,103 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
 
   Widget searchField(bool wide, {bool compact = false}) {
     final colors = Theme.of(context).colorScheme;
-    return TextField(
-      controller: search,
-      focusNode: searchFocus,
-      onChanged: updateQuery,
-      textInputAction: TextInputAction.search,
-      style: wide
-          ? Theme.of(context).textTheme.bodyMedium
-          : Theme.of(context).textTheme.bodyLarge,
-      decoration: InputDecoration(
-        filled: true,
-        fillColor: colors.onSurface.withValues(alpha: 0.055),
-        border: OutlineInputBorder(
-          borderSide: BorderSide.none,
-          borderRadius: BorderRadius.circular(wide ? 8 : 12),
+    final fill = colors.onSurface.withValues(alpha: 0.055);
+    final radius = BorderRadius.circular(wide ? 8 : 12);
+    // Narrow desktop windows already use compact Material spacing.
+    final insetFill = !wide && Theme.of(context).visualDensity.vertical >= 0;
+    final buttonSize = wide ? 40.0 : (insetFill ? 48.0 : 44.0);
+    final showOptions =
+        searchGroup.hasFocus ||
+        searching ||
+        includeDeviceIds ||
+        searchOptionsOpen;
+    final narrow =
+        !wide &&
+        MediaQuery.sizeOf(context).width <
+            380 * MediaQuery.textScalerOf(context).scale(16) / 16;
+    final field = Focus(
+      focusNode: searchGroup,
+      canRequestFocus: false,
+      onFocusChange: (_) {
+        if (mounted) setState(() {});
+      },
+      child: TextField(
+        controller: search,
+        focusNode: searchFocus,
+        // Desktop and web would otherwise select the entire query when
+        // returning from the options menu, replacing it on the next key.
+        selectAllOnFocus: false,
+        onChanged: updateQuery,
+        textInputAction: TextInputAction.search,
+        style: wide
+            ? Theme.of(context).textTheme.bodyMedium
+            : Theme.of(context).textTheme.bodyLarge,
+        decoration: InputDecoration(
+          filled: !insetFill,
+          fillColor: fill,
+          border: OutlineInputBorder(
+            borderSide: BorderSide.none,
+            borderRadius: radius,
+          ),
+          focusedBorder: wide
+              ? OutlineInputBorder(
+                  borderSide: BorderSide(color: colors.primary),
+                  borderRadius: BorderRadius.circular(8),
+                )
+              : null,
+          isDense: true,
+          contentPadding: EdgeInsets.symmetric(vertical: wide ? 10 : 14),
+          prefixIconConstraints: wide
+              ? const BoxConstraints.tightFor(width: 40, height: 40)
+              : narrow
+              ? BoxConstraints.tightFor(width: 30, height: buttonSize)
+              : null,
+          suffixIconConstraints: const BoxConstraints(),
+          prefixIcon: Icon(Icons.search, size: wide ? 19 : 21),
+          hintStyle: wide ? TextStyle(color: secondaryTextColor) : null,
+          hintText: compact || (narrow && showOptions)
+              ? 'Search'
+              : wide
+              ? 'Search services or devices'
+              : 'Search all devices',
+          suffixIcon: !showOptions && search.text.isEmpty
+              ? null
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (search.text.isNotEmpty)
+                      SizedBox.square(
+                        dimension: buttonSize,
+                        child: IconButton(
+                          tooltip: 'Clear search',
+                          icon: const Icon(Icons.close),
+                          onPressed: () {
+                            search.clear();
+                            updateQuery('');
+                            searchFocus.requestFocus();
+                          },
+                        ),
+                      ),
+                    if (showOptions) searchOptions(buttonSize),
+                  ],
+                ),
         ),
-        focusedBorder: wide
-            ? OutlineInputBorder(
-                borderSide: BorderSide(color: colors.primary),
-                borderRadius: BorderRadius.circular(8),
-              )
-            : null,
-        isDense: true,
-        contentPadding: EdgeInsets.symmetric(vertical: wide ? 10 : 14),
-        prefixIconConstraints: wide
-            ? const BoxConstraints.tightFor(width: 40, height: 40)
-            : null,
-        suffixIconConstraints: wide
-            ? const BoxConstraints.tightFor(width: 40, height: 40)
-            : null,
-        prefixIcon: Icon(Icons.search, size: wide ? 19 : 21),
-        hintStyle: wide ? TextStyle(color: secondaryTextColor) : null,
-        hintText: compact
-            ? 'Search'
-            : wide
-            ? 'Search services or devices'
-            : 'Search all devices',
-        suffixIcon: search.text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'Clear search',
-                icon: const Icon(Icons.close),
-                onPressed: () {
-                  search.clear();
-                  updateQuery('');
-                },
-              ),
       ),
+    );
+    if (!insetFill) return field;
+    // Inset only the paint. The full text field still handles taps and selection.
+    return Stack(
+      children: [
+        Positioned.fill(
+          top: 2,
+          bottom: 2,
+          child: DecoratedBox(
+            key: const ValueKey('search-fill'),
+            decoration: BoxDecoration(color: fill, borderRadius: radius),
+          ),
+        ),
+        field,
+      ],
     );
   }
 
@@ -565,8 +733,12 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     return LayoutBuilder(
       builder: (context, constraints) {
         // Reserve space for the longest state so changing filters never moves Sort.
-        final width = 96.0 * (scale < 1 ? 1 : scale);
-        final iconsOnly = constraints.maxWidth < 2 * width + 144;
+        // When the details panel is open, drop redundant icons before
+        // sacrificing labels. Keep room for typing, ID and Clear at all times.
+        final factor = scale < 1 ? 1.0 : scale;
+        final labelsOnly = constraints.maxWidth < 2 * 96 * factor + 218;
+        final width = (labelsOnly ? 72.0 : 96.0) * factor;
+        final iconsOnly = constraints.maxWidth < 2 * width + 196;
         final size = iconsOnly
             ? const Size.square(40)
             : Size(width, 40 + (scale > 1 ? 20 * (scale - 1) : 0));
@@ -589,7 +761,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                   minimumSize: Size.zero,
                   visualDensity: VisualDensity.standard,
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  padding: EdgeInsets.symmetric(horizontal: labelsOnly ? 2 : 6),
                   foregroundColor: foreground,
                   backgroundColor: active
                       ? colors.primaryContainer.withValues(alpha: .35)
@@ -604,9 +776,10 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(icon, size: 17, color: foreground),
+                    if (iconsOnly || !labelsOnly)
+                      Icon(icon, size: 17, color: foreground),
                     if (!iconsOnly) ...[
-                      const SizedBox(width: 6),
+                      if (!labelsOnly) const SizedBox(width: 6),
                       Flexible(
                         child: Text(
                           label,
@@ -677,7 +850,8 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     );
   }
 
-  Widget mobileFilters() => PopupMenuButton<String>(
+  Widget mobileFilters() => directoryMenu<String>(
+    context: context,
     tooltip: 'Filter and sort',
     icon: Icon(
       Icons.filter_list,
@@ -704,13 +878,6 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   Widget viewHeader(bool wide) {
     final theme = Theme.of(context);
     final picker = !wide && !devicesPage;
-    // A second host action or large text can crowd the selected device title.
-    final expandedApply =
-        wide &&
-        widget.devicePageBuilder == null &&
-        (widget.actions.length < 2 ||
-            MediaQuery.sizeOf(context).width >= 1000) &&
-        MediaQuery.textScalerOf(context).scale(14) <= 18;
     final device = searching || devicesPage ? null : scope;
     final label = Text(
       viewTitle,
@@ -786,26 +953,63 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
               ),
             ),
           ...widget.actions,
-          if (expandedApply)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: Tooltip(
-                message: 'Apply service',
-                child: TextButton.icon(
-                  icon: const Icon(Icons.add, size: 18),
-                  label: const Text('Apply service'),
-                  onPressed: widget.warning == null ? apply : null,
+          if (widget.onAddDevice != null || widget.warning != null)
+            directoryMenu<VoidCallback>(
+              context: context,
+              tooltip: 'Add device or service',
+              icon: const Icon(Icons.add),
+              enabled: widget.warning == null,
+              onSelected: (action) {
+                if (widget.warning == null) action();
+              },
+              itemBuilder: (_) => [
+                directoryAction(
+                  context,
+                  Icons.devices_outlined,
+                  'Add device',
+                  addDevice,
                 ),
-              ),
+                directoryAction(
+                  context,
+                  Icons.layers_outlined,
+                  'Add service',
+                  apply,
+                ),
+              ],
             )
           else
             IconButton(
               tooltip: 'Apply service',
               icon: const Icon(Icons.add),
-              onPressed: widget.warning == null ? apply : null,
+              onPressed: apply,
             ),
         ],
       ),
+    );
+  }
+
+  bool hasSnapshot(DirectoryDevice device) =>
+      services.any((s) => s.device == device);
+
+  static const _cachedDetails = 'These details may be out of date.';
+
+  Widget deviceRetry(DirectoryDevice device, {bool detail = false}) {
+    final retry = widget.onRetryDevice;
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            detail && device.servicesStale
+                ? _cachedDetails
+                : device.refreshIssue!,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+        TextButton(
+          onPressed: retry == null ? null : () => retry(device),
+          child: Text(device.isLocal ? 'Retry local' : 'Retry remote'),
+        ),
+      ],
     );
   }
 
@@ -816,12 +1020,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         widget.compactStatus ??
         (device?.isLocal == true ? widget.localStatus : null);
     final caption = [
-      if (device != null)
+      // A failed snapshot already has its own inline retry.
+      if (device != null && (!device.online || !device.servicesStale))
         device.isLocal
             ? 'Local'
             : device.online
             ? 'Online'
-            : 'Offline · Last known',
+            : device.offlineLabel,
       '$count ${count == 1 ? 'service' : 'services'}',
       if (filter != 'All') filter,
     ].join(' · ');
@@ -853,13 +1058,17 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     );
   }
 
-  Widget directoryList(bool wide, {required bool sidePanel}) {
+  Widget directoryList(
+    bool wide,
+    DirectoryMatches? matches, {
+    required bool sidePanel,
+  }) {
     final items =
         services
             .where(
               (s) =>
-                  (searching
-                      ? s.matches(search.text.trim())
+                  (matches != null
+                      ? matches.containsKey(s)
                       : (favorites
                             ? starred.contains(s.id)
                             : scope == null || s.device == scope)) &&
@@ -883,9 +1092,24 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         remaining.add(item);
       }
     }
+    final current = retryScope;
+    final unknown =
+        current != null &&
+        (!current.online || current.servicesStale) &&
+        !hasSnapshot(current);
     final entries = <Widget>[
       ...widget.notices,
-      if (services.isEmpty && widget.empty != null && !searching && !favorites)
+      if (current?.refreshIssue != null) deviceRetry(current!),
+      if (unknown)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 24),
+          child: Text('No service list available.'),
+        )
+      else if (services.isEmpty &&
+          widget.empty != null &&
+          !searching &&
+          !favorites &&
+          current?.refreshIssue == null)
         widget.empty!
       else if (items.isEmpty)
         Padding(
@@ -916,19 +1140,21 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           groupHeader('Other services', remaining.length),
       ],
       for (final s in remaining)
-        serviceRow(s, wide: wide, sidePanel: sidePanel),
+        serviceRow(s, wide: wide, sidePanel: sidePanel, idMatch: matches?[s]),
     ];
-    return CustomScrollView(
+    final refresh = widget.onRefresh;
+    final list = CustomScrollView(
       controller: listScroll,
+      physics: refresh == null ? null : const AlwaysScrollableScrollPhysics(),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       key: const PageStorageKey('directory'),
       slivers: [
         if (wide) ...[
           if (!searching && scope?.online == false)
-            const SliverToBoxAdapter(
+            SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Offline · Last known services'),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(scope!.offlineLabel),
               ),
             ),
           PinnedHeaderSliver(
@@ -979,6 +1205,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         ),
       ],
     );
+    return refresh == null
+        ? list
+        : RefreshIndicator.adaptive(onRefresh: refresh, child: list);
   }
 
   Widget groupHeader(String label, int count, {bool collapsible = false}) {
@@ -1034,6 +1263,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     DirectoryService s, {
     required bool wide,
     required bool sidePanel,
+    List<DeviceIdPart>? idMatch,
   }) {
     final isSelected = selected == s;
     final expanded = isSelected && !sidePanel;
@@ -1070,13 +1300,20 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                     s.name,
                     style: const TextStyle(fontWeight: FontWeight.w500),
                   ),
-                  subtitle: Text(
-                    searching || favorites || scope == null
-                        ? deviceLabel(s.device)
-                        : s.kind,
-                    style: !isSelected
-                        ? TextStyle(color: secondaryTextColor)
-                        : null,
+                  subtitle: withIdMatch(
+                    Text(
+                      searching || favorites || scope == null
+                          ? [
+                              deviceLabel(s.device),
+                              ?s.device.serviceNote,
+                            ].join(' · ')
+                          : s.kind,
+                      style: !isSelected
+                          ? TextStyle(color: secondaryTextColor)
+                          : null,
+                    ),
+                    s.device.peer,
+                    idMatch,
                   ),
                   trailing: quickAction(s),
                   selected: isSelected,
@@ -1152,7 +1389,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     );
     if (compact) {
       return Tooltip(
-        message: s.device.online ? s.label : 'Offline · Unknown',
+        message: s.device.online
+            ? s.label
+            : '${s.device.offlineLabel} · Unknown',
         child: Center(widthFactor: 1, child: dot),
       );
     }
@@ -1163,7 +1402,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         const SizedBox(width: 6),
         Flexible(
           child: Text(
-            s.device.online ? s.label : 'Offline',
+            s.device.online ? s.label : s.device.offlineLabel,
             style: Theme.of(
               context,
             ).textTheme.labelLarge?.copyWith(color: color),
@@ -1181,7 +1420,9 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     final message = busy
         ? (s.busy ? s.label : 'Working')
         : action?.label ??
-              (s.device.online ? 'No action available' : 'Device offline');
+              (s.device.online
+                  ? 'No action available'
+                  : s.device.connectionNote ?? 'Device offline');
     final tooltip = '$message · ${s.name} · ${deviceLabel(s.device)}';
     final button = IconButton(
       key: ValueKey('quick-${s.id}'),
@@ -1226,12 +1467,12 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     ServiceQuickAction action, {
     DirectoryAddress? address,
   }) async {
-    if (quickBusy.contains(s.id) || s.busy || !s.device.online) return;
+    if (quickBusy.contains(s.id) || s.busy || s.status == 'Unknown') return;
     searchFocus.unfocus();
     final intent = WorkspaceClipboard.begin();
     final selection = selected?.id;
     final device = scope;
-    final query = search.text;
+    final query = (search.text, includeDeviceIds);
     setState(() => quickBusy.add(s.id));
     try {
       switch (action) {
@@ -1259,13 +1500,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
               !intent.current ||
               selection != selected?.id ||
               device != scope ||
-              query != search.text) {
+              query != (search.text, includeDeviceIds)) {
             return;
           }
           final latest = services.where((item) => item.id == s.id).firstOrNull;
           if (latest == null ||
               latest.busy ||
-              !latest.device.online ||
+              latest.status == 'Unknown' ||
               latest.device.peer != s.device.peer) {
             return;
           }
@@ -1340,43 +1581,31 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         !action.availableFor(service)) {
       return;
     }
-    final route = RawDialogRoute<bool>(
-      barrierDismissible: false,
-      transitionDuration: kDoubleTapTimeout,
-      pageBuilder: (dialog, animation, _) => AlertDialog(
-        scrollable: true,
-        title: Text('${action.label} ${service.name}?'),
-        content: Text(
-          'Device: ${deviceLabel(service.device)}\n${service.device.peer}\n\n${action.note}',
-        ),
-        actions: [
-          TextButton(
-            autofocus: true,
-            onPressed: () => Navigator.pop(dialog, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (animation.isCompleted && ModalRoute.of(dialog)!.isCurrent) {
-                Navigator.pop(dialog, true);
-              }
-            },
-            child: Text(action.label),
-          ),
+    // Shield the directory until the confirmation's reverse animation ends.
+    setState(() => confirming = true);
+    final confirmed = await showDirectoryConfirmation(
+      context,
+      title: '${action.label} ${service.name}?',
+      action: action.label,
+      note: action.note,
+      destructive: action != _ManagementAction.disconnect,
+      identity: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text('Device: ${deviceLabel(service.device)}'),
+          if (service.device.peer.isNotEmpty)
+            SelectableText(
+              service.device.peer,
+              style: Theme.of(context).textTheme.bodyMedium,
+            ),
         ],
       ),
     );
-    // Flutter's modal barrier ignores pointers during the reverse animation.
-    // Shield the rows until it ends, including after a synchronous removal.
-    setState(() => confirming = true);
-    final confirmed = await Navigator.of(
-      context,
-      rootNavigator: true,
-    ).push(route);
-    await route.completed;
     if (!mounted) return;
     setState(() => confirming = false);
-    if (confirmed != true || selected?.id != service.id) return;
+    if (!confirmed || selected?.id != service.id) return;
     final latest = services.where((item) => item.id == service.id).firstOrNull;
     if (latest == null ||
         latest.busy ||
@@ -1579,10 +1808,12 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             Expanded(child: Text(metadata.join(' · '), style: text.bodyMedium)),
           ],
         ),
-        if (offline) ...[
+        if (retryScope != s.device && s.device.refreshIssue != null)
+          deviceRetry(s.device, detail: true),
+        if (offline || (s.device.servicesStale && retryScope == s.device)) ...[
           const SizedBox(height: 12),
-          const Text('Device offline. Reconnect to access this service.'),
-        ] else ...[
+          Text(_cachedDetails, style: secondary),
+        ] else if (!s.device.servicesStale) ...[
           if (!s.running &&
               state.isNotEmpty &&
               state.toLowerCase() != s.label.toLowerCase()) ...[
@@ -1664,8 +1895,9 @@ enum _ManagementAction {
   final String label, note;
 
   // Disconnect closes the local listener even if the peer is unreachable.
-  bool availableFor(DirectoryService service) =>
-      this == disconnect ? service.onDisconnect != null : service.device.online;
+  bool availableFor(DirectoryService service) => this == disconnect
+      ? service.onDisconnect != null
+      : service.device.online && !service.device.servicesStale;
 }
 
 extension on ServiceQuickAction {

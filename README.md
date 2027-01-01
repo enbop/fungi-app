@@ -34,11 +34,14 @@ The service directory supports Wasmtime applications and existing host TCP servi
 Docker container management is no longer supported. Manage host applications or
 containers separately and expose them through a TCP service.
 
-To upgrade an old File Browser Lite or WebDAV service, use **Apply Service**,
-select the updated recipe, and enter the existing instance name on the same
-target. Core preserves the service ID and app data for a same-name apply. Review
-custom mounts and settings before replacing the service definition. Refreshing
-the recipe catalog alone does not upgrade installed services, and removing
+To upgrade an old File Browser Lite or WebDAV service, open **+ → Add service**.
+**Recipe** is selected by default. Choose the updated recipe from
+**Community recipes** and enter the existing instance name on the same device.
+To use a custom definition, select **Service file**.
+
+Core preserves the service ID and app data for a same-name apply. Review custom
+mounts and settings before replacing the service definition. Refreshing the
+recipe catalog alone does not upgrade installed services, and removing
 `run.mode` alone does not upgrade old Wasmtime HTTP components.
 
 **Start after applying** applies the definition, starts the service, and verifies

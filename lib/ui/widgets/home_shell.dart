@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'directory_overlays.dart';
 import 'service_directory.dart';
 import 'service_directory_model.dart';
 import 'workspace_session.dart';
@@ -18,6 +19,8 @@ class HomeShell extends StatelessWidget {
     required this.phone,
     this.onSettings,
     this.onRefresh,
+    this.onRetryDevice,
+    this.refreshing = false,
     this.onAddDevice,
     this.onInspectDevice,
     this.initialDevice,
@@ -37,7 +40,10 @@ class HomeShell extends StatelessWidget {
   final List<DirectoryService> services;
   final Future<DirectoryService?> Function(DirectoryDevice?) onApply;
   final VoidCallback onTrust, onAdvanced, onDocumentation;
-  final VoidCallback? onSettings, onRefresh;
+  final VoidCallback? onSettings;
+  final RefreshCallback? onRefresh;
+  final ValueChanged<DirectoryDevice>? onRetryDevice;
+  final bool refreshing;
   final Future<DirectoryDevice?> Function()? onAddDevice;
   final ValueChanged<DirectoryDevice>? onInspectDevice;
   final DirectoryDevice? initialDevice;
@@ -50,33 +56,45 @@ class HomeShell extends StatelessWidget {
 
   Widget _menu(BuildContext context) {
     final online = !session.offline;
-    PopupMenuItem<VoidCallback> item(String label, VoidCallback? action) =>
-        PopupMenuItem(
-          enabled: action != null,
-          value: action,
-          child: Text(label),
-        );
-    return PopupMenuButton<VoidCallback>(
+    PopupMenuItem<VoidCallback> item(
+      IconData icon,
+      String label,
+      VoidCallback? action,
+    ) => directoryAction(context, icon, label, action);
+    return directoryMenu<VoidCallback>(
+      context: context,
       tooltip: 'Settings',
       icon: const Icon(Icons.settings_outlined),
-      position: PopupMenuPosition.under,
       onSelected: (action) => action(),
       itemBuilder: (_) => [
-        item('This device', () => session.show(context)),
-        item('Trusted devices', online ? onTrust : null),
-        item('Advanced', online ? onAdvanced : null),
-        if (onSettings != null) item('Settings', onSettings),
+        item(
+          Icons.devices_outlined,
+          'This device',
+          () => session.show(context),
+        ),
+        item(Icons.shield_outlined, 'Trusted devices', online ? onTrust : null),
+        item(Icons.terminal, 'Advanced', online ? onAdvanced : null),
+        if (onSettings != null)
+          item(Icons.settings_outlined, 'Settings', onSettings),
         if (onRefresh != null)
-          item('Refresh services', online ? onRefresh : null),
+          item(
+            Icons.refresh,
+            'Refresh services',
+            online && !refreshing ? onRefresh : null,
+          ),
         if (session.disabled && session.relaySetup != null)
-          item('Relay Setup', session.relaySetup),
+          item(Icons.hub_outlined, 'Relay Setup', session.relaySetup),
         const PopupMenuDivider(),
         if (onSettings != null)
           item(
+            Icons.help_outline,
             'Service help',
             () => showDialog<void>(
               context: context,
               builder: (dialog) => AlertDialog(
+                scrollable: true,
+                insetPadding: const EdgeInsets.all(20),
+                constraints: const BoxConstraints(maxWidth: 420),
                 title: const Text('Services'),
                 content: const Text(
                   'Search by service, device or name@device. Select a service to see addresses and available actions.',
@@ -90,17 +108,7 @@ class HomeShell extends StatelessWidget {
               ),
             ),
           ),
-        PopupMenuItem(
-          value: onDocumentation,
-          child: const Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Documentation'),
-              SizedBox(width: 8),
-              Icon(Icons.open_in_new, size: 16),
-            ],
-          ),
-        ),
+        item(Icons.open_in_new, 'Documentation', onDocumentation),
       ],
     );
   }
@@ -115,6 +123,8 @@ class HomeShell extends StatelessWidget {
       initialFavorites: initialFavorites,
       onFavoriteChanged: onFavoriteChanged,
       onApply: onApply,
+      onRefresh: online ? onRefresh : null,
+      onRetryDevice: online && !refreshing ? onRetryDevice : null,
       onAddDevice: online ? onAddDevice : null,
       onInspectDevice: onInspectDevice == null
           ? null
@@ -135,7 +145,16 @@ class HomeShell extends StatelessWidget {
       compactStatus: showBadge ? SessionBadge(session) : null,
       localStatus: showTreeStatus ? SessionBadge(session, inTree: true) : null,
       warning: online ? null : ConnectionWarning(session),
-      actions: [...extraActions, _menu(context)],
+      actions: [
+        ...extraActions,
+        if (onRefresh != null)
+          IconButton(
+            tooltip: 'Refresh services',
+            onPressed: online && !refreshing ? onRefresh : null,
+            icon: const Icon(Icons.refresh),
+          ),
+        _menu(context),
+      ],
       devicePageBuilder: devicePageBuilder,
       inlineDetails: inlineDetails,
       notices: online ? notices : const [],

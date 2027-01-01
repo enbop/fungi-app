@@ -289,7 +289,19 @@ class FungiController extends GetxController {
 
   final localServicesError = ''.obs;
   final availableServicesError = ''.obs;
-  final _availableServicesFallbackPeers = <String>{};
+  final nodeManagementError = ''.obs;
+  final checkingConnections = false.obs;
+  // A live inventory can become actionable while slower peers are still
+  // starting up. The connection list must independently confirm the peer.
+  final _startupReady = <String>{}.obs;
+  bool waitingForInitialServices(String peerId) =>
+      checkingConnections.value && !_startupReady.contains(peerId);
+
+  final _accessErrors = <String>{}.obs;
+  bool accessSettingsFailedForPeer(String peerId) =>
+      _accessErrors.contains(peerId);
+  Future<void>? _directoryRefresh;
+  String? _refreshPeer;
   // Full refreshes and post-action refreshes overlap. Only the latest request
   // for each peer may publish its snapshot, including errors and loading state.
   final _accessRequests = <String, Object>{};
@@ -349,11 +361,7 @@ class FungiController extends GetxController {
 
   @override
   void onClose() {
-    ++_session;
-    unawaited(_transportWatch?.cancel());
-    _transportWatch = null;
-    _sessionCheck?.cancel();
-    unawaited(closeFungiClient(fungiClient));
+    _closeDirectorySession();
     if (Platform.isAndroid) {
       FlutterForegroundTask.removeTaskDataCallback(onReceiveTaskData);
       setDaemonProcessExitCallback(null);
@@ -558,7 +566,7 @@ class FungiController extends GetxController {
     await startDaemon();
   }
 
-  void _resetDirectory() {
+  void _closeDirectorySession() {
     ++_session;
     unawaited(_transportWatch?.cancel());
     _transportWatch = null;
@@ -571,7 +579,17 @@ class FungiController extends GetxController {
     ++_addressBookRequest;
     _accessRequests.clear();
     _inventoryRequests.clear();
-    _availableServicesFallbackPeers.clear();
+    _startupReady.clear();
+    _directoryRefresh = null;
+  }
+
+  void _resetDirectory() {
+    _closeDirectorySession();
+    _accessErrors.clear();
+    checkingConnections.value = false;
+    localServicesError.value = '';
+    availableServicesError.value = '';
+    nodeManagementError.value = '';
     _loadingAccessRequests = 0;
     availableServicesLoading.value = false;
     remoteServicePendingActions.clear();
@@ -782,22 +800,29 @@ class FungiController extends GetxController {
 
   Future<void> updateTrustedDevices() async {
     final request = ++_trustedRequest;
-    final result = await fungiClient.listTrustedDevices(Empty());
+    final result = await fungiClient.listTrustedDevices(
+      Empty(),
+      options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
+    );
     if (request == _trustedRequest) trustedDevices.value = result.devices;
   }
 
   Future<void> updateAddressBook() async {
     final request = ++_addressBookRequest;
-    final result = await fungiClient.listDevices(Empty());
+    final result = await fungiClient.listDevices(
+      Empty(),
+      options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
+    );
     if (request != _addressBookRequest) return;
     addressBook.value = result.devices;
     final saved = addressBook.map((peer) => peer.peerId).toSet();
     _accessRequests.removeWhere((id, _) => !saved.contains(id));
     _inventoryRequests.removeWhere((id, _) => !saved.contains(id));
-    if (_availableServicesFallbackPeers.any((id) => !saved.contains(id))) {
-      _availableServicesFallbackPeers.retainAll(saved);
-      _syncAvailableServicesError();
-    }
+    peerDeviceServicesLoading.removeWhere((id, _) => !saved.contains(id));
+    peerDeviceServicesErrors.removeWhere((id, _) => !saved.contains(id));
+    _startupReady.retainAll(saved);
+    _accessErrors.retainAll(saved);
+    _syncAvailableServicesError();
   }
 
   Future<void> addTrustedDevice(DeviceInfo peerInfo) async {
@@ -879,7 +904,6 @@ class FungiController extends GetxController {
           .where((device) => device.peerId != peerId)
           .toList();
       peerRemoteServices.remove(peerId);
-      _availableServicesFallbackPeers.remove(peerId);
       final nextDeviceServices = Map<String, List<LocalServiceView>>.from(
         peerDeviceServices,
       )..remove(peerId);
@@ -989,6 +1013,7 @@ class FungiController extends GetxController {
 
     try {
       logDirPath.value = _deriveLogDirPath(configFilePath.value);
+      checkingConnections.value = true;
       await updateTrustedDevices();
       if (session != _session) return;
       await updateAddressBook();
@@ -1005,7 +1030,14 @@ class FungiController extends GetxController {
         return;
       }
       _watchExternalDaemon();
-      unawaited(_refreshLiveDirectory(recovering));
+      unawaited(
+        _refreshLiveDirectory(recovering).whenComplete(() {
+          if (session == _session) {
+            checkingConnections.value = false;
+            _startupReady.clear();
+          }
+        }),
+      );
     } catch (e) {
       if (session != _session) return;
       _resetDirectory();
@@ -1046,7 +1078,10 @@ class FungiController extends GetxController {
     try {
       if (daemonConnectionState.value.isConnected) {
         try {
-          final response = await fungiClient.getRelayConfig(Empty());
+          final response = await fungiClient.getRelayConfig(
+            Empty(),
+            options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
+          );
           relayConfig.value = RelayConfigView(
             relayEnabled: response.relayEnabled,
             useCommunityRelays: response.useCommunityRelays,
@@ -1444,7 +1479,6 @@ class FungiController extends GetxController {
     final client = fungiClient;
     final request = ++_localRequest;
     localServicesLoading.value = true;
-    localServicesError.value = '';
 
     try {
       final response = await client.listServices(
@@ -1456,6 +1490,7 @@ class FungiController extends GetxController {
         response.servicesJson,
         LocalServiceView.fromJson,
       );
+      localServicesError.value = '';
     } catch (e) {
       await _handleSessionError(e, client);
       if (request != _localRequest) return;
@@ -1482,21 +1517,45 @@ class FungiController extends GetxController {
     }
   }
 
-  Future<void> refreshDirectoryAccesses({String? peerId}) {
-    _markAccessesUnconfirmed(peerId: peerId);
-    return refreshAvailableServicesData(peerId: peerId);
+  // Only coalesce explicit directory refreshes. Mutations must still be able
+  // to supersede an in-flight snapshot with a newer one.
+  Future<void> refreshServiceDirectory({String? peerId}) {
+    final session = _session;
+    final pending = _directoryRefresh;
+    if (pending != null) {
+      if (_refreshPeer == null || _refreshPeer == peerId) return pending;
+      // A targeted refresh cannot satisfy a wider or different request.
+      return pending.then<void>((_) {
+        if (session == _session) return refreshServiceDirectory(peerId: peerId);
+      });
+    }
+    if (isClosed ||
+        !daemonConnectionState.value.isConnected ||
+        checkingConnections.value ||
+        nodeManagementLoading.value) {
+      return Future.value();
+    }
+    _refreshPeer = peerId;
+    return _directoryRefresh =
+        Future.wait([
+          if (peerId == null) refreshLocalServicesData(),
+          retryRemoteServices(peerId: peerId),
+        ]).whenComplete(() {
+          if (session == _session) _directoryRefresh = null;
+        });
   }
 
-  Future<void> retryRemoteServices() async {
+  Future<void> retryRemoteServices({String? peerId}) async {
     if (!daemonConnectionState.value.isConnected) return;
-    _markAccessesUnconfirmed();
+    _markAccessesUnconfirmed(peerId: peerId);
     // Supersede pending access reads without opening any listeners. A live
     // inventory refresh derives both views from one snapshot per device,
     // then reads the connections established by those lookups.
     for (final peer in addressBook) {
+      if (peerId != null && peer.peerId != peerId) continue;
       _accessRequests[peer.peerId] = Object();
     }
-    await refreshNodeManagementData();
+    await refreshNodeManagementData(peerId: peerId);
   }
 
   Future<void> refreshAvailableServicesData({
@@ -1531,25 +1590,38 @@ class FungiController extends GetxController {
       availableServicesLoading.value = true;
     }
     try {
-      final accessResponse = await client.listServiceAccesses(
-        ListServiceAccessesRequest()..peerId = peerId ?? '',
-        options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
-      );
-      if (client != fungiClient) return;
-      final savedAccesses = decodeJsonStringList(
-        accessResponse.serviceAccessesJson,
-        (json) => json,
-      );
       final accessByService = <String, Map<String, dynamic>>{};
-      for (final access in savedAccesses) {
-        final peerId = access['peer_id'] as String? ?? '';
-        final serviceName = access['service_name'] as String? ?? '';
-        if (peerId.isEmpty || serviceName.isEmpty) {
-          continue;
+      try {
+        final accessResponse = await client.listServiceAccesses(
+          ListServiceAccessesRequest()..peerId = peerId ?? '',
+          options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
+        );
+        if (client != fungiClient) return;
+        final savedAccesses = decodeJsonStringList(
+          accessResponse.serviceAccessesJson,
+          (json) => json,
+        );
+        for (final access in savedAccesses) {
+          final peerId = access['peer_id'] as String? ?? '';
+          final serviceName = access['service_name'] as String? ?? '';
+          if (peerId.isEmpty || serviceName.isEmpty) {
+            continue;
+          }
+          accessByService['$peerId::$serviceName'] = access;
         }
-        accessByService['$peerId::$serviceName'] = access;
-      }
 
+        _accessErrors.removeAll(peerIds.where(current));
+      } catch (e) {
+        await _handleSessionError(e, client);
+        if (client != fungiClient) return;
+        if (!peerIds.any(current) && addressBook.isNotEmpty) return;
+        _accessErrors.addAll(peerIds.where(current));
+        _syncAvailableServicesError();
+        debugPrint('Failed to load service accesses: $e');
+        // A live snapshot remains authoritative even if local preferences
+        // are unavailable. Never republish old advertisements as current.
+        if (liveSnapshot == null) return;
+      }
       for (final currentPeerId in peerIds) {
         if (!current(currentPeerId)) continue;
         try {
@@ -1561,14 +1633,15 @@ class FungiController extends GetxController {
                 timeout: _deviceServiceSnapshotRequestTimeout,
               );
           if (!current(currentPeerId)) continue;
-          if (snapshot.error.isEmpty) {
-            _availableServicesFallbackPeers.remove(currentPeerId);
-          } else {
-            _availableServicesFallbackPeers.add(currentPeerId);
-            debugPrint(
-              'Failed to refresh device service snapshot for $currentPeerId: '
-              '${snapshot.error}',
+          if (liveSnapshot == null && snapshot.error.isNotEmpty) {
+            _setPeerDeviceServicesError(
+              currentPeerId,
+              deviceConnectionFailureMessage,
             );
+          }
+          if (snapshot.source == 'empty' &&
+              peerRemoteServices.containsKey(currentPeerId)) {
+            continue;
           }
           // ListServiceAccesses returns saved preferences even after detach.
           // Only retain listeners acknowledged by this daemon session, never
@@ -1599,6 +1672,12 @@ class FungiController extends GetxController {
             );
             final listeners = active[serviceName];
             if (listeners == null) return entry;
+            if (_accessErrors.contains(currentPeerId)) {
+              return entry.withAccess(
+                listeners.localAccessEndpoints,
+                unconfirmed: true,
+              );
+            }
             return entry.withAccess([
               for (final saved in entry.localAccessEndpoints)
                 if (listeners.localAccessEndpoints.any(
@@ -1616,7 +1695,10 @@ class FungiController extends GetxController {
             'Failed to load device service snapshot for $currentPeerId: $e',
           );
           if (current(currentPeerId)) {
-            _availableServicesFallbackPeers.add(currentPeerId);
+            _setPeerDeviceServicesError(
+              currentPeerId,
+              deviceConnectionFailureMessage,
+            );
           }
         }
       }
@@ -1624,22 +1706,10 @@ class FungiController extends GetxController {
       if (peerId == null) {
         final saved = addressBook.map((peer) => peer.peerId).toSet();
         peerRemoteServices.removeWhere((id, _) => !saved.contains(id));
-        _availableServicesFallbackPeers.retainAll(saved);
+        _accessErrors.retainAll(saved);
       }
       if (peerIds.any(current) || addressBook.isEmpty) {
         _syncAvailableServicesError();
-      }
-    } catch (e) {
-      await _handleSessionError(e, client);
-      if (client != fungiClient) return;
-      if (!peerIds.any(current) && addressBook.isNotEmpty) return;
-      if (peerId == null) {
-        availableServicesError.value = 'Failed to load available services: $e';
-        debugPrint(availableServicesError.value);
-      } else {
-        _availableServicesFallbackPeers.add(peerId);
-        _syncAvailableServicesError();
-        debugPrint('Failed to load available services for $peerId: $e');
       }
     } finally {
       if (showLoading &&
@@ -1651,13 +1721,14 @@ class FungiController extends GetxController {
   }
 
   void _syncAvailableServicesError() {
-    availableServicesError.value = _availableServicesFallbackPeers.isEmpty
+    availableServicesError.value = _accessErrors.isEmpty
         ? ''
-        : 'Some devices could not be refreshed. Showing cached service snapshots.';
+        : 'Could not read saved service access settings.';
   }
 
   Future<void> refreshNodeManagementData({
     bool refreshDeviceServices = true,
+    String? peerId,
   }) async {
     final client = fungiClient;
     final session = sessionKey;
@@ -1668,20 +1739,27 @@ class FungiController extends GetxController {
     try {
       await updateAddressBook();
       if (!current()) return;
-      if (refreshDeviceServices) {
-        await refreshPeerDeviceServicesData(cached: false);
+      if (refreshDeviceServices &&
+          (peerId == null || addressBook.any((p) => p.peerId == peerId))) {
+        await refreshPeerDeviceServicesData(peerId: peerId);
         if (!current()) return;
       }
       // Live lookups can open the first connection to a saved peer.
-      final response = await client.listConnections(ListConnectionsRequest());
+      final response = await client.listConnections(
+        ListConnectionsRequest(),
+        options: grpc.CallOptions(timeout: _serviceListRequestTimeout),
+      );
       if (!current()) return;
       final grouped = <String, List<ConnectionSnapshot>>{};
       for (final connection in response.connections) {
         grouped.putIfAbsent(connection.peerId, () => []).add(connection);
       }
       peerConnections.value = grouped;
+      nodeManagementError.value = '';
     } catch (e) {
       await _handleSessionError(e, client);
+      if (!current()) return;
+      nodeManagementError.value = 'Could not refresh devices or connections.';
       debugPrint('Failed to refresh node management data: $e');
     } finally {
       if (request == _nodeRequest) nodeManagementLoading.value = false;
@@ -1730,7 +1808,6 @@ class FungiController extends GetxController {
     final request = _inventoryRequests[peerId] = Object();
     final previousAccessRequest = _accessRequests[peerId];
     _setPeerDeviceServicesLoading(peerId, true);
-    _setPeerDeviceServicesError(peerId, '');
 
     try {
       final snapshot = await _loadDeviceServiceSnapshot(
@@ -1743,7 +1820,22 @@ class FungiController extends GetxController {
         snapshot.servicesJson,
         LocalServiceView.fromJson,
       )..sort((left, right) => left.name.compareTo(right.name));
-      _setPeerDeviceServices(peerId, services);
+      // An empty cache is not a live report that all services were removed.
+      if (snapshot.source != 'empty' ||
+          !peerDeviceServices.containsKey(peerId)) {
+        _setPeerDeviceServices(peerId, services);
+      }
+      final verified =
+          !cached && snapshot.source == 'live' && snapshot.error.isEmpty;
+      if (verified) {
+        _setPeerDeviceServicesError(peerId, '');
+      } else if (!cached || snapshot.error.isNotEmpty) {
+        debugPrint(
+          'Failed to refresh device service snapshot for $peerId: '
+          '${snapshot.error}',
+        );
+        _setPeerDeviceServicesError(peerId, deviceConnectionFailureMessage);
+      }
       // The live inventory contains the advertised endpoints too. Reuse it
       // when the cold cache is empty, without superseding a newer access RPC.
       if (!cached && previousAccessRequest == _accessRequests[peerId]) {
@@ -1754,21 +1846,14 @@ class FungiController extends GetxController {
           liveSnapshot: snapshot,
         );
       }
-      if (_inventoryRequests[peerId] != request) return;
-      if (snapshot.error.isNotEmpty) {
-        debugPrint(
-          'Failed to refresh device service snapshot for $peerId: '
-          '${snapshot.error}',
-        );
-        _setPeerDeviceServicesError(peerId, deviceConnectionFailureMessage);
+      if (verified &&
+          checkingConnections.value &&
+          _inventoryRequests[peerId] == request) {
+        _startupReady.add(peerId);
       }
     } catch (e) {
       if (_inventoryRequests[peerId] != request) return;
       debugPrint('Failed to load device service snapshot for $peerId: $e');
-      if (!cached && previousAccessRequest == _accessRequests[peerId]) {
-        _availableServicesFallbackPeers.add(peerId);
-        _syncAvailableServicesError();
-      }
       if (!peerDeviceServices.containsKey(peerId)) {
         _setPeerDeviceServices(peerId, const []);
       }

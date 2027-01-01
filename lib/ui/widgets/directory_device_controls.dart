@@ -1,29 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'workspace_clipboard.dart';
+import 'directory_overlays.dart';
 import 'service_directory_model.dart';
 
-/// Keep the directory visible on desktop and the controls within reach on phones.
-Future<T?> showDevicePanel<T>(BuildContext context, Widget content) {
-  if (MediaQuery.sizeOf(context).width >= 600) {
-    return showDialog<T>(
-      context: context,
-      builder: (_) => Dialog(
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(width: 424, child: content),
-      ),
+Future<T?> showDevicePanel<T>(BuildContext context, Widget content) =>
+    showDirectoryPanel<T>(
+      context,
+      content,
+      // A sheet drag calls Navigator.pop directly, bypassing Form.canPop.
+      enableDrag: content is! DeviceEditor,
     );
-  }
-  return showModalBottomSheet<T>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    builder: (context) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: content,
-    ),
-  );
-}
 
 /// The page's SnackBar is behind the device sheet. Keep transient feedback
 /// in this route's overlay so closing the sheet also dismisses the message.
@@ -100,42 +87,6 @@ class _DeviceIdCopyButtonState extends State<DeviceIdCopyButton> {
   );
 }
 
-class _Panel extends StatelessWidget {
-  const _Panel(this.title, this.children);
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    top: false,
-    child: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(22, 14, 22, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          ...children,
-        ],
-      ),
-    ),
-  );
-}
-
 typedef DeviceInput = ({String name, String peer});
 
 class DeviceEditor extends StatefulWidget {
@@ -159,6 +110,25 @@ class _DeviceEditorState extends State<DeviceEditor> {
   late final name = TextEditingController(text: widget.device?.name);
   final form = GlobalKey<FormState>();
   bool discovering = false, loading = false;
+  bool dirty = false, confirming = false;
+
+  void trackChanges() {
+    final changed =
+        id.text != (widget.device?.peer ?? '') ||
+        name.text != (widget.device?.name ?? '');
+    if (dirty != changed) setState(() => dirty = changed);
+  }
+
+  Future<void> cancel(bool popped, Object? result) async {
+    if (popped || !dirty || confirming) return;
+    confirming = true;
+    final discard = await showDiscardChanges(context);
+    if (mounted && discard && ModalRoute.of(context)!.isCurrent) {
+      Navigator.pop(context);
+    }
+    confirming = false;
+  }
+
   String? discoveryError;
   late List<DirectoryDevice> nearby = widget.nearby;
 
@@ -187,72 +157,106 @@ class _DeviceEditorState extends State<DeviceEditor> {
   }
 
   void save() {
-    if (!form.currentState!.validate()) return;
+    if (confirming ||
+        !ModalRoute.of(context)!.isCurrent ||
+        !form.currentState!.validate()) {
+      return;
+    }
     Navigator.pop(context, (peer: id.text.trim(), name: name.text.trim()));
   }
 
   @override
   Widget build(BuildContext context) {
     final adding = widget.device == null;
+    final colors = Theme.of(context).colorScheme;
+    InputDecoration field(String label) => InputDecoration(
+      labelText: label,
+      errorMaxLines: 3,
+      filled: true,
+      fillColor: colors.onSurface.withValues(alpha: .055),
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      border: OutlineInputBorder(
+        borderSide: BorderSide.none,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderSide: BorderSide(color: colors.primary),
+        borderRadius: BorderRadius.circular(10),
+      ),
+    );
     return Form(
       key: form,
-      child: _Panel(adding ? 'Add device' : 'Rename device', [
-        if (adding) ...[
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.radar),
-            title: const Text('Discover via mDNS'),
-            trailing: Icon(discovering ? Icons.expand_less : Icons.expand_more),
-            onTap: loading ? null : discover,
-          ),
-          if (loading)
-            const LinearProgressIndicator()
-          else if (discovering && nearby.isEmpty)
-            Text(discoveryError ?? 'No new devices found.')
-          else if (discovering)
-            for (final d in nearby)
-              ListTile(
-                title: Text(d.name),
-                subtitle: Text(d.peer),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => setState(() {
-                  id.text = d.peer;
-                  name.text = d.name;
-                  discovering = false;
-                }),
+      canPop: !dirty,
+      onChanged: trackChanges,
+      onPopInvokedWithResult: cancel,
+      child: DirectoryPanel(
+        adding ? 'Add device' : 'Rename device',
+        [
+          if (adding) ...[
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              minTileHeight: 48,
+              minLeadingWidth: 20,
+              horizontalTitleGap: 10,
+              leading: const Icon(Icons.radar, size: 20),
+              title: const Text('Discover via mDNS'),
+              trailing: Icon(
+                discovering ? Icons.expand_less : Icons.expand_more,
               ),
+              onTap: loading ? null : discover,
+            ),
+            if (loading)
+              const LinearProgressIndicator()
+            else if (discovering && nearby.isEmpty)
+              Text(discoveryError ?? 'No new devices found.')
+            else if (discovering)
+              for (final d in nearby)
+                ListTile(
+                  title: Text(d.name),
+                  subtitle: Text(d.peer),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => setState(() {
+                    id.text = d.peer;
+                    name.text = d.name;
+                    discovering = false;
+                  }),
+                ),
+            const SizedBox(height: 4),
+            TextFormField(
+              controller: id,
+              decoration: field('Device ID'),
+              autocorrect: false,
+              textInputAction: TextInputAction.next,
+              validator: (value) {
+                final peer = value?.trim();
+                if (peer == null || peer.isEmpty) return 'Enter a device ID';
+                return widget.devices.any((d) => d.peer == peer)
+                    ? 'Device already saved'
+                    : null;
+              },
+            ),
+            const SizedBox(height: 10),
+          ],
           TextFormField(
-            controller: id,
-            decoration: const InputDecoration(labelText: 'Device ID'),
-            autocorrect: false,
-            textInputAction: TextInputAction.next,
-            validator: (value) {
-              final peer = value?.trim();
-              if (peer == null || peer.isEmpty) return 'Enter a device ID';
-              return widget.devices.any((d) => d.peer == peer)
-                  ? 'Device already saved'
-                  : null;
-            },
+            controller: name,
+            autofocus: !adding,
+            decoration: field('Device name'),
+            validator: (value) =>
+                value == null || value.trim().isEmpty ? 'Enter a name' : null,
+            onFieldSubmitted: (_) => save(),
           ),
+          if (adding) ...[
+            const SizedBox(height: 10),
+            const Text('Saving a device does not grant it trust.'),
+          ],
         ],
-        TextFormField(
-          controller: name,
-          autofocus: !adding,
-          decoration: const InputDecoration(labelText: 'Device name'),
-          validator: (value) =>
-              value == null || value.trim().isEmpty ? 'Enter a name' : null,
-          onFieldSubmitted: (_) => save(),
-        ),
-        const SizedBox(height: 20),
-        if (adding) ...[
-          const Text('Saving a device does not grant it trust.'),
-          const SizedBox(height: 12),
-        ],
-        FilledButton(
+        action: FilledButton(
           onPressed: save,
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
           child: Text(adding ? 'Save device' : 'Save name'),
         ),
-      ]),
+      ),
     );
   }
 }
@@ -263,33 +267,14 @@ Future<bool> confirmDeviceAction(
   String action,
   String note, {
   String? confirmLabel,
-}) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: Text('$action ${device.name}?'),
-        content: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SelectableText(device.peer),
-            const SizedBox(height: 12),
-            Text(note),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(confirmLabel ?? action),
-          ),
-        ],
-      ),
-    ) ??
-    false;
+}) => showDirectoryConfirmation(
+  context,
+  title: '$action ${device.name}?',
+  action: confirmLabel ?? action,
+  note: note,
+  identity: SelectableText(device.peer),
+  destructive: action == 'Remove' || action == 'Revoke trust for',
+);
 
 enum DeviceAction { rename, remove, trust, revoke, refresh }
 
@@ -311,10 +296,12 @@ class DeviceDetails extends StatelessWidget {
     final theme = Theme.of(context);
     final status = device.isLocal
         ? 'Local'
-        : device.online
-        ? 'Connected'
-        : 'Offline';
-    return _Panel(device.name, [
+        : !device.online
+        ? device.offlineLabel
+        : device.servicesStale
+        ? 'Refresh failed'
+        : 'Connected';
+    return DirectoryPanel(device.name, [
       Text(
         [
           status,
@@ -439,7 +426,7 @@ class _DeviceTrustListState extends State<DeviceTrustList> {
     final others = widget.devices.where(
       (d) => !d.isLocal && !trusted.containsKey(d.peer),
     );
-    return _Panel('Trusted devices', [
+    return DirectoryPanel('Trusted devices', [
       const Text(
         'Check the device ID before granting trust. Revoking trust keeps the device in your saved list.',
       ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'directory_device_controls.dart';
+import 'directory_overlays.dart';
 
 /// State and actions supplied by the active daemon or the preview fixture.
 /// The detail route observes the same live source as the directory.
@@ -55,101 +56,65 @@ mixin WorkspaceSession {
             ],
           ),
         );
-        return SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(22, 14, 18, 22),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
+        return DirectoryPanel(advanced ? 'Advanced' : 'This device', [
+          Row(
+            children: [
+              Icon(
+                advanced ? Icons.terminal : Icons.computer_outlined,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(host, style: theme.textTheme.titleMedium)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(),
+          if (!advanced) ...[
+            line('System', platform),
+            Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        advanced ? 'Advanced' : 'This device',
-                        style: theme.textTheme.titleLarge,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Close',
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Icon(
-                      advanced ? Icons.terminal : Icons.computer_outlined,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(host, style: theme.textTheme.titleMedium),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Divider(),
-                if (!advanced) ...[
-                  line('System', platform),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: line('Device ID', peer.isEmpty ? '—' : peer),
-                      ),
-                      DeviceIdCopyButton(peer),
-                    ],
-                  ),
-                ],
-                line(
-                  'Connection',
-                  external && !offline ? 'Online · External' : label,
-                ),
-                line(
-                  'Daemon',
-                  external ? 'Managed outside Fungi' : 'Managed by Fungi',
-                ),
-                line('Version', version),
-                if (extras != null) ...extras,
-                if (error.isNotEmpty)
-                  Text(error, style: TextStyle(color: theme.colorScheme.error)),
-                if (toggle != null && !disabled)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Run local daemon'),
-                    value: true,
-                    onChanged: starting ? null : (_) => toggle?.call(),
-                  ),
-                if (disconnect != null)
-                  OutlinedButton(
-                    onPressed: starting ? null : disconnect,
-                    child: const Text('Disconnect'),
-                  ),
-                if (relaySetup != null && disabled)
-                  TextButton(
-                    onPressed: relaySetup,
-                    child: const Text('Relay Setup'),
-                  ),
-                if (offline)
-                  FilledButton.icon(
-                    onPressed: starting ? null : retry,
-                    icon: const Icon(Icons.refresh),
-                    label: Text(starting ? 'Connecting…' : retryLabel),
-                  ),
-                if (external)
-                  const Text(
-                    'Restart this daemon in the tool that started it.',
-                  ),
-                const SizedBox(height: 14),
-                if (note.isNotEmpty)
-                  Text(note, style: theme.textTheme.bodySmall),
+                Expanded(child: line('Device ID', peer.isEmpty ? '—' : peer)),
+                DeviceIdCopyButton(peer),
               ],
             ),
+          ],
+          line(
+            'Connection',
+            external && !offline ? 'Online · External' : label,
           ),
-        );
+          line(
+            'Daemon',
+            external ? 'Managed outside Fungi' : 'Managed by Fungi',
+          ),
+          line('Version', version),
+          if (extras != null) ...extras,
+          if (error.isNotEmpty)
+            Text(error, style: TextStyle(color: theme.colorScheme.error)),
+          if (toggle != null && !disabled)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Run local daemon'),
+              value: true,
+              onChanged: starting ? null : (_) => toggle?.call(),
+            ),
+          if (disconnect != null)
+            OutlinedButton(
+              onPressed: starting ? null : disconnect,
+              child: const Text('Disconnect'),
+            ),
+          if (relaySetup != null && disabled)
+            TextButton(onPressed: relaySetup, child: const Text('Relay Setup')),
+          if (offline)
+            FilledButton.icon(
+              onPressed: starting ? null : retry,
+              icon: const Icon(Icons.refresh),
+              label: Text(starting ? 'Connecting…' : retryLabel),
+            ),
+          if (external)
+            const Text('Restart this daemon in the tool that started it.'),
+          const SizedBox(height: 14),
+          if (note.isNotEmpty) Text(note, style: theme.textTheme.bodySmall),
+        ]);
       }),
     );
   }

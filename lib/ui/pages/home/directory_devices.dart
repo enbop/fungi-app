@@ -20,7 +20,21 @@ class DirectoryDevices {
         : info.peerId,
     info.hostname,
     info.peerId,
-    online: controller.connectionsForPeer(info.peerId).isNotEmpty,
+    online:
+        !controller.waitingForInitialServices(info.peerId) &&
+        controller.nodeManagementError.value.isEmpty &&
+        controller.connectionsForPeer(info.peerId).isNotEmpty,
+    connectionNote:
+        controller.checkingConnections.value ||
+            controller.nodeManagementLoading.value
+        ? 'Checking…'
+        : controller.nodeManagementError.value.isNotEmpty
+        ? 'Unknown'
+        : 'Offline',
+    readError: controller.accessSettingsFailedForPeer(info.peerId)
+        ? 'Could not read saved service access settings.'
+        : null,
+    servicesStale: controller.peerDeviceServicesError(info.peerId).isNotEmpty,
   );
 
   DeviceInfo? saved(String id) =>
@@ -192,14 +206,7 @@ class DirectoryDevices {
       case DeviceAction.revoke:
         await changeTrust(context, target, action == DeviceAction.trust);
       case DeviceAction.refresh:
-        await controller.refreshNodeManagementData(
-          refreshDeviceServices: false,
-        );
-        if (!_current || saved(id) == null) return;
-        await Future.wait([
-          controller.refreshPeerDeviceServicesData(peerId: id),
-          controller.refreshDirectoryAccesses(peerId: id),
-        ]);
+        await controller.refreshServiceDirectory(peerId: id);
     }
   }
 }

@@ -11,6 +11,7 @@ import 'package:get_storage/get_storage.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pbgrpc.dart';
 import 'package:grpc/grpc.dart' as grpc;
+import 'package:fungi_app/ui/pages/home/directory_devices.dart';
 import 'package:fungi_app/ui/utils/daemon_client.dart';
 
 import 'test_storage.dart';
@@ -90,7 +91,32 @@ class _Daemon extends FungiDaemonServiceBase {
   bool connected = false;
   String snapshotError = '';
   bool failSecondPeer = false;
+  bool secondConnected = false;
+  bool hasSecond = false;
+  bool failConnections = false;
+  bool failAccesses = false;
+  bool removed = false;
+  bool cacheOnly = false;
   int snapshots = 0;
+  final livePeers = <String>[];
+  @override
+  Future<HostnameResponse> hostname(
+    grpc.ServiceCall call,
+    Empty request,
+  ) async => HostnameResponse(hostname: 'local');
+
+  @override
+  Future<TrustedDevicesListResponse> listTrustedDevices(
+    grpc.ServiceCall call,
+    Empty request,
+  ) async => TrustedDevicesListResponse();
+
+  @override
+  Future<RelayConfigResponse> getRelayConfig(
+    grpc.ServiceCall call,
+    Empty request,
+  ) async => RelayConfigResponse();
+
   @override
   Future<DeviceInfoListResponse> listDevices(
     grpc.ServiceCall call,
@@ -98,7 +124,7 @@ class _Daemon extends FungiDaemonServiceBase {
   ) async => DeviceInfoListResponse(
     devices: [
       DeviceInfo(peerId: 'a'),
-      if (failSecondPeer) DeviceInfo(peerId: 'b'),
+      if (failSecondPeer || hasSecond) DeviceInfo(peerId: 'b'),
     ],
   );
 
@@ -106,9 +132,17 @@ class _Daemon extends FungiDaemonServiceBase {
   Future<ListConnectionsResponse> listConnections(
     grpc.ServiceCall call,
     ListConnectionsRequest request,
-  ) async => ListConnectionsResponse(
-    connections: [if (connected) ConnectionSnapshot(peerId: 'a')],
-  );
+  ) async {
+    if (failConnections) {
+      throw grpc.GrpcError.internal('connection list failed');
+    }
+    return ListConnectionsResponse(
+      connections: [
+        if (connected) ConnectionSnapshot(peerId: 'a'),
+        if (secondConnected) ConnectionSnapshot(peerId: 'b'),
+      ],
+    );
+  }
 
   @override
   Future<ListServicesResponse> listServices(
@@ -147,19 +181,23 @@ class _Daemon extends FungiDaemonServiceBase {
   Future<ServiceAccessesResponse> listServiceAccesses(
     grpc.ServiceCall call,
     ListServiceAccessesRequest request,
-  ) async => ServiceAccessesResponse(
-    serviceAccessesJson: jsonEncode([
-      if (!cold)
-        for (final id in request.peerId.isEmpty ? ['a', 'b'] : [request.peerId])
-          {
-            'peer_id': id,
-            'service_name': 'cache',
-            'endpoints': [
-              {'local_host': '127.0.0.1', 'local_port': port},
-            ],
-          },
-    ]),
-  );
+  ) async {
+    if (failAccesses) throw grpc.GrpcError.internal('access list failed');
+    return ServiceAccessesResponse(
+      serviceAccessesJson: jsonEncode([
+        if (!cold)
+          for (final id
+              in request.peerId.isEmpty ? ['a', 'b'] : [request.peerId])
+            {
+              'peer_id': id,
+              'service_name': 'cache',
+              'endpoints': [
+                {'local_host': '127.0.0.1', 'local_port': port},
+              ],
+            },
+      ]),
+    );
+  }
 
   @override
   Future<DeviceServiceSnapshotResponse> getDeviceServiceSnapshot(
@@ -167,20 +205,26 @@ class _Daemon extends FungiDaemonServiceBase {
     DeviceServiceSnapshotRequest request,
   ) async {
     snapshots++;
+    if (request.refresh) livePeers.add(request.deviceId);
     if (failSecondPeer && request.deviceId == 'b') {
       throw grpc.GrpcError.deadlineExceeded('peer unreachable');
     }
-    final delay = !cold && !blocked.isCompleted;
+    final delay = request.refresh && !cold && !blocked.isCompleted;
     if (delay) {
       blocked.complete();
       await release.future;
     }
+    final live = request.refresh && snapshotError.isEmpty && !cacheOnly;
     return DeviceServiceSnapshotResponse(
-      error: snapshotError,
-      source: snapshotError.isEmpty ? 'live' : 'cache',
+      error: request.refresh ? snapshotError : '',
+      source: live
+          ? 'live'
+          : cold
+          ? 'empty'
+          : 'cache',
       snapshotJson: jsonEncode({
         'services': [
-          if (!cold || request.refresh)
+          if (!removed && (!cold || live))
             {
               'name': 'cache',
               if (web) 'usage': {'kind': 'web', 'path': '/health'},
@@ -366,7 +410,7 @@ void main() {
       await controller.refreshPeerDeviceServicesData();
       expect(controller.deviceServicesForPeer('a').single.running, isFalse);
       expect(controller.peerDeviceServicesError('a'), isNotEmpty);
-      expect(controller.availableServicesError.value, isNotEmpty);
+      expect(controller.availableServicesError.value, isEmpty);
 
       daemon.snapshotError = '';
       daemon.connected = true;
@@ -397,13 +441,63 @@ void main() {
       expect(controller.connectionsForPeer('a'), hasLength(1));
       expect(controller.peerDeviceServicesError('a'), isEmpty);
       expect(controller.peerDeviceServicesError('b'), isNotEmpty);
-      expect(controller.availableServicesError.value, isNotEmpty);
+      expect(controller.availableServicesError.value, isEmpty);
       expect(daemon.attaches, 0);
       daemon.failSecondPeer = false;
       await controller.retryRemoteServices();
       expect(controller.availableServicesError.value, isEmpty);
     },
   );
+
+  test(
+    'targeted retry preserves cached services through a timeout and disconnect',
+    () async {
+      bindExternal();
+      daemon.blocked.complete();
+      daemon.hasSecond = true;
+      daemon.connected = true;
+      daemon.secondConnected = true;
+      await controller.retryRemoteServices();
+      final cached = controller.deviceServicesForPeer('b').single;
+      daemon.livePeers.clear();
+      daemon.failSecondPeer = true;
+      await controller.refreshServiceDirectory(peerId: 'b');
+      expect(controller.connectionsForPeer('b'), isNotEmpty);
+      expect(controller.peerDeviceServicesError('b'), isNotEmpty);
+      expect(controller.nodeManagementError.value, isEmpty);
+      daemon.secondConnected = false;
+      await controller.refreshServiceDirectory(peerId: 'b');
+      expect(controller.connectionsForPeer('b'), isEmpty);
+      expect(controller.peerDeviceServicesError('b'), isNotEmpty);
+      expect(controller.deviceServicesForPeer('b').single, same(cached));
+      expect(controller.remoteServiceForPeer('b', 'cache'), isNotNull);
+      expect(controller.connectionsForPeer('a'), isNotEmpty);
+      expect(controller.peerDeviceServicesError('a'), isEmpty);
+      daemon.failSecondPeer = false;
+      daemon.secondConnected = true;
+      await controller.refreshServiceDirectory(peerId: 'b');
+      expect(controller.peerDeviceServicesError('b'), isEmpty);
+      expect(controller.connectionsForPeer('b'), isNotEmpty);
+      expect(daemon.livePeers, ['b', 'b', 'b']);
+    },
+  );
+
+  test('access setting errors and retries are per device', () async {
+    bindExternal();
+    daemon.blocked.complete();
+    daemon.hasSecond = true;
+    daemon.connected = true;
+    daemon.secondConnected = true;
+    daemon.failAccesses = true;
+    await controller.refreshServiceDirectory(peerId: 'b');
+    expect(controller.accessSettingsFailedForPeer('b'), isTrue);
+    expect(controller.accessSettingsFailedForPeer('a'), isFalse);
+    daemon.failAccesses = false;
+    await controller.refreshServiceDirectory(peerId: 'a');
+    expect(controller.accessSettingsFailedForPeer('b'), isTrue);
+    await controller.refreshServiceDirectory(peerId: 'b');
+    expect(controller.accessSettingsFailedForPeer('b'), isFalse);
+  });
 
   test('remote retry reads actual connections after the snapshot', () async {
     bindExternal();
@@ -419,6 +513,156 @@ void main() {
     expect(controller.connectionsForPeer('a'), isEmpty);
     expect(daemon.attaches, 0);
   });
+
+  test(
+    'a slow startup lookup does not block an already verified device',
+    () async {
+      daemon.hasSecond = true;
+      daemon.connected = true;
+      daemon.secondConnected = true;
+      final c = FungiController(discoverDaemon: () async => other);
+      addTearDown(c.onClose);
+      c.isDaemonEnabled.value = true;
+      await c.initFungi();
+      await daemon.blocked.future.timeout(const Duration(seconds: 3));
+      final slow = daemon.livePeers.first;
+      final ready = slow == 'a' ? 'b' : 'a';
+      if (c.isPeerDeviceServicesLoading(ready)) {
+        await c.peerDeviceServicesLoading.stream
+            .firstWhere((loading) => loading[ready] != true)
+            .timeout(const Duration(seconds: 3));
+      }
+      expect(c.checkingConnections.value, isTrue);
+      final directory = DirectoryDevices(c);
+      final waiting = directory.device(directory.saved(slow)!);
+      expect(waiting.online, isFalse);
+      expect(waiting.offlineLabel, 'Checking…');
+      expect(c.connectionsForPeer(ready), isNotEmpty);
+      expect(c.deviceServicesForPeer(ready), hasLength(1));
+      expect(directory.device(directory.saved(ready)!).online, isTrue);
+      final done = c.checkingConnections.stream.firstWhere(
+        (checking) => !checking,
+      );
+      daemon.release.complete();
+      await done.timeout(const Duration(seconds: 3));
+      expect(daemon.attaches, 0);
+    },
+  );
+
+  test('startup checks live connections after reading the cache', () async {
+    final c = FungiController(discoverDaemon: () async => other);
+    addTearDown(c.onClose);
+    c.isDaemonEnabled.value = true;
+    c.availableServicesError.value = 'previous session';
+    await c.initFungi();
+    await daemon.blocked.future.timeout(const Duration(seconds: 3));
+    expect(c.checkingConnections.value, isTrue);
+    expect(c.connectionsForPeer('a'), isEmpty);
+    expect(c.availableServicesError.value, isEmpty);
+    final done = c.checkingConnections.stream.firstWhere(
+      (checking) => !checking,
+    );
+    daemon.connected = true;
+    daemon.release.complete();
+    await done.timeout(const Duration(seconds: 3));
+    expect(c.connectionsForPeer('a'), hasLength(1));
+    expect(daemon.livePeers, ['a']);
+    expect(daemon.attaches, 0);
+  });
+
+  test(
+    'manual requests share one live snapshot and release on failure',
+    () async {
+      bindExternal();
+      final pending = controller.refreshServiceDirectory();
+      await daemon.blocked.future.timeout(const Duration(seconds: 3));
+      expect(controller.refreshServiceDirectory(), same(pending));
+      daemon.failConnections = true;
+      daemon.release.complete();
+      await pending;
+      expect(daemon.livePeers, ['a']);
+      expect(controller.nodeManagementError.value, isNotEmpty);
+      expect(controller.nodeManagementLoading.value, isFalse);
+      expect(controller.deviceServicesForPeer('a'), hasLength(1));
+      daemon.failConnections = false;
+      daemon.connected = true;
+      daemon.failSecondPeer = true;
+      await controller.refreshServiceDirectory(peerId: 'a');
+      expect(daemon.livePeers, ['a', 'a']);
+      expect(controller.nodeManagementError.value, isEmpty);
+      expect(controller.connectionsForPeer('a'), hasLength(1));
+      expect(daemon.attaches, 0);
+    },
+  );
+
+  test('a targeted refresh cannot swallow a wider refresh', () async {
+    bindExternal();
+    daemon.failSecondPeer = true;
+    final pending = controller.refreshServiceDirectory(peerId: 'a');
+    await daemon.blocked.future.timeout(const Duration(seconds: 3));
+    expect(controller.refreshServiceDirectory(peerId: 'a'), same(pending));
+    final full = controller.refreshServiceDirectory();
+    daemon.release.complete();
+    await full;
+    expect(daemon.livePeers, unorderedEquals(['a', 'a', 'b']));
+    expect(controller.peerDeviceServicesError('b'), isNotEmpty);
+  });
+
+  test('controller close invalidates an outstanding snapshot', () async {
+    final pending = controller.refreshPeerDeviceServicesData(peerId: 'a');
+    await daemon.blocked.future.timeout(const Duration(seconds: 3));
+    controller.onClose();
+    daemon.release.complete();
+    await pending;
+    expect(controller.peerRemoteServices, isEmpty);
+    expect(controller.peerDeviceServices, isEmpty);
+  });
+
+  test('access failures cannot resurrect a removed service', () async {
+    bindExternal();
+    daemon.blocked.complete();
+    await controller.retryRemoteServices();
+    expect(controller.remoteServiceForPeer('a', 'cache'), isNotNull);
+    daemon.failAccesses = true;
+    daemon.removed = true;
+    await controller.retryRemoteServices();
+    expect(controller.availableServicesError.value, contains('access'));
+    expect(controller.peerDeviceServicesError('a'), isEmpty);
+    expect(controller.peerRemoteServices['a'], isEmpty);
+    daemon.failAccesses = false;
+    daemon.removed = false;
+    await controller.retryRemoteServices();
+    expect(controller.availableServicesError.value, isEmpty);
+    expect(controller.remoteServiceForPeer('a', 'cache'), isNotNull);
+  });
+
+  test(
+    'an empty cache cannot evict services or clear a live failure',
+    () async {
+      bindExternal();
+      daemon.blocked.complete();
+      await controller.retryRemoteServices();
+      daemon.cacheOnly = true;
+      await controller.retryRemoteServices();
+      expect(controller.peerDeviceServicesError('a'), isNotEmpty);
+      daemon.cacheOnly = false;
+      daemon.cold = true;
+      daemon.snapshotError = 'unreachable';
+      await controller.retryRemoteServices();
+      await controller.refreshPeerDeviceServicesData(cached: true);
+      await controller.refreshAvailableServicesData(cached: true);
+      expect(controller.peerDeviceServicesError('a'), isNotEmpty);
+      expect(controller.availableServicesError.value, isEmpty);
+      expect(controller.deviceServicesForPeer('a'), hasLength(1));
+      expect(controller.remoteServiceForPeer('a', 'cache'), isNotNull);
+      daemon.snapshotError = '';
+      daemon.removed = true;
+      await controller.retryRemoteServices();
+      expect(controller.peerDeviceServicesError('a'), isEmpty);
+      expect(controller.deviceServicesForPeer('a'), isEmpty);
+      expect(controller.peerRemoteServices['a'], isEmpty);
+    },
+  );
 
   test(
     'favorite changes are scoped, ordered and survive a new controller',
@@ -598,7 +842,9 @@ void main() {
         await other.detachServiceAccess(
           DetachServiceAccessRequest(peerId: 'a', serviceName: 'cache'),
         );
-        await controller.refreshDirectoryAccesses();
+        controller.daemonConnectionState.value =
+            DaemonConnectionState.connected;
+        await controller.refreshServiceDirectory(peerId: 'a');
         final previous = controller.peerRemoteServices['a']!.single;
         expect(daemon.attached, isFalse);
         expect(daemon.attaches, 1);

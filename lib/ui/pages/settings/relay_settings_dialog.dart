@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
 import 'package:fungi_app/ui/widgets/help_tooltip.dart';
 import 'package:get/get.dart';
+import 'package:fungi_app/ui/widgets/directory_overlays.dart';
+import 'settings_view.dart';
 
 Future<void> showRelaySettingsDialog(BuildContext context) {
   return showDialog(
@@ -10,55 +12,107 @@ Future<void> showRelaySettingsDialog(BuildContext context) {
   );
 }
 
-class _RelaySettingsDialog extends GetView<FungiController> {
+class _RelaySettingsDialog extends StatefulWidget {
   const _RelaySettingsDialog();
 
   @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.of(context).size;
+  State<_RelaySettingsDialog> createState() => _RelaySettingsDialogState();
+}
 
-    return Dialog(
-      insetPadding: const EdgeInsets.all(16),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 920, maxHeight: size.height - 32),
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+class _RelaySettingsDialogState extends State<_RelaySettingsDialog> {
+  final controller = Get.find<FungiController>();
+  final address = TextEditingController();
+  bool editing = false;
+  bool saving = false;
+  bool confirming = false;
+
+  @override
+  void dispose() {
+    address.dispose();
+    super.dispose();
+  }
+
+  Future<void> _cancel() async {
+    if (saving || confirming) return;
+    if (address.text.trim().isNotEmpty) {
+      confirming = true;
+      final discard = await showDiscardChanges(context);
+      confirming = false;
+      if (!mounted || !discard) return;
+    }
+    address.clear();
+    setState(() => editing = false);
+  }
+
+  Future<void> _save() async {
+    final value = address.text.trim();
+    if (value.isEmpty || saving || confirming) return;
+    setState(() => saving = true);
+    try {
+      await controller.addCustomRelayAddress(value);
+      if (!mounted) return;
+      if (controller.relayConfig.value.customRelayAddresses.contains(value)) {
+        address.clear();
+        setState(() => editing = false);
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope<void>(
+      canPop: !editing,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && editing) _cancel();
+      },
+      child: SettingsPanel(
+        title: editing ? 'Add Custom Relay' : 'Relay Configuration',
+        maxWidth: editing ? 560 : 920,
+        body: editing
+            ? ListView(
+                padding: const EdgeInsets.all(16),
                 children: [
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Relay Configuration',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        SizedBox(height: 4),
-                        Text('Saved immediately. Restart to apply.'),
-                      ],
+                  TextField(
+                    autofocus: true,
+                    enabled: !saving,
+                    controller: address,
+                    decoration: const InputDecoration(
+                      labelText: 'Relay multiaddr',
+                      hintText: 'Enter a relay address',
                     ),
+                    maxLines: 3,
                   ),
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close),
+                  const SizedBox(height: 16),
+                  OverflowBar(
+                    alignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton(
+                        onPressed: saving ? null : _cancel,
+                        child: const Text('Cancel'),
+                      ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: address,
+                        builder: (_, text, _) => FilledButton(
+                          onPressed: saving || text.text.trim().isEmpty
+                              ? null
+                              : _save,
+                          child: const Text('Add'),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
-              ),
-            ),
-            const Divider(height: 1),
-            Expanded(
-              child: Obx(() {
+              )
+            : Obx(() {
                 final relayConfig = controller.relayConfig.value;
 
                 return ListView(
-                  padding: const EdgeInsets.all(20),
+                  key: const PageStorageKey('relay-settings'),
+                  padding: const EdgeInsets.all(16),
                   children: [
+                    const Text('Saved immediately. Restart to apply.'),
                     if (controller.relayConfigError.value.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 12),
@@ -87,7 +141,7 @@ class _RelaySettingsDialog extends GetView<FungiController> {
                       title: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text('Enable relays'),
+                          Flexible(child: Text('Enable relays')),
                           SizedBox(width: 6),
                           HelpTooltip(
                             title: 'Enable relays',
@@ -103,7 +157,7 @@ class _RelaySettingsDialog extends GetView<FungiController> {
                       title: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text('Use community relays'),
+                          Flexible(child: Text('Use community relays')),
                           SizedBox(width: 6),
                           HelpTooltip(
                             title: 'Community relays',
@@ -122,7 +176,7 @@ class _RelaySettingsDialog extends GetView<FungiController> {
                       emptyMessage: 'No custom relays configured yet.',
                       addresses: relayConfig.customRelayAddresses,
                       trailing: FilledButton.icon(
-                        onPressed: () => _showAddRelayDialog(context),
+                        onPressed: () => setState(() => editing = true),
                         icon: const Icon(Icons.add),
                         label: const Text('Add Relay'),
                       ),
@@ -156,45 +210,6 @@ class _RelaySettingsDialog extends GetView<FungiController> {
                   ],
                 );
               }),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showAddRelayDialog(BuildContext context) async {
-    final inputController = TextEditingController();
-
-    await showDialog(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Add Custom Relay'),
-        content: TextField(
-          controller: inputController,
-          decoration: const InputDecoration(
-            labelText: 'Relay multiaddr',
-            hintText: '/ip4/1.2.3.4/tcp/30001/p2p/16Uiu2...',
-          ),
-          maxLines: 3,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final value = inputController.text.trim();
-              if (value.isEmpty) {
-                return;
-              }
-              Navigator.of(context).pop();
-              await controller.addCustomRelayAddress(value);
-            },
-            child: const Text('Add'),
-          ),
-        ],
       ),
     );
   }
@@ -347,9 +362,11 @@ class _EffectiveRelaySection extends StatelessWidget {
       children: [
         Row(
           children: [
-            Text(
-              'Effective Relays',
-              style: Theme.of(context).textTheme.titleLarge,
+            Flexible(
+              child: Text(
+                'Effective Relays',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
             ),
             const SizedBox(width: 6),
             const HelpTooltip(

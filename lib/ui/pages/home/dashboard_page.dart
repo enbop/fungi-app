@@ -37,6 +37,9 @@ class DashboardPage extends GetView<FungiController> {
         controller.peerId.value,
         isLocal: true,
         online: !session.offline,
+        readError: controller.localServicesError.value.isNotEmpty
+            ? 'Could not refresh local services.'
+            : null,
       );
       final devices = [local];
       final services = [
@@ -67,9 +70,12 @@ class DashboardPage extends GetView<FungiController> {
       }
 
       final refreshing =
+          controller.checkingConnections.value ||
+          controller.nodeManagementLoading.value ||
           controller.localServicesLoading.value ||
           controller.availableServicesLoading.value ||
           controller.peerDeviceServicesLoading.values.any((value) => value);
+      final directoryError = controller.nodeManagementError.value;
 
       return HomeShell(
         session: session,
@@ -81,14 +87,11 @@ class DashboardPage extends GetView<FungiController> {
         onSettings: () => openPage('Settings', const Settings()),
         onAdvanced: () => session.advanced(context),
         onDocumentation: controller.openDocumentation,
-        onRefresh: () async {
-          if (session.offline) return;
-          await Future.wait([
-            controller.refreshLocalServicesData(),
-            controller.refreshDirectoryAccesses(),
-            controller.refreshNodeManagementData(),
-          ]);
-        },
+        refreshing: refreshing,
+        onRefresh: controller.refreshServiceDirectory,
+        onRetryDevice: (device) => device.isLocal
+            ? controller.refreshLocalServicesData()
+            : controller.refreshServiceDirectory(peerId: device.peer),
         key: ValueKey(sessionKey),
         devices: devices,
         services: services,
@@ -111,17 +114,11 @@ class DashboardPage extends GetView<FungiController> {
         },
         notices: [
           if (refreshing) const LinearProgressIndicator(),
-          if (controller.localServicesError.value.isNotEmpty)
-            _StatusCard(
-              message: controller.localServicesError.value,
-              actionLabel: 'Retry local',
-              onPressed: controller.refreshLocalServicesData,
-            ),
-          if (controller.availableServicesError.value.isNotEmpty)
-            _StatusCard(
-              message: controller.availableServicesError.value,
+          if (directoryError.isNotEmpty)
+            _RefreshError(
+              message: directoryError,
               actionLabel: 'Retry remote',
-              onPressed: controller.retryRemoteServices,
+              onPressed: refreshing ? null : controller.retryRemoteServices,
             ),
         ],
         empty: _HomeOnboardingPanel(
@@ -346,7 +343,7 @@ class _HomeOnboardingPanel extends GetView<FungiController> {
             const SizedBox(height: 6),
             Text(
               hasDevices
-                  ? 'This device has no local services yet, and your saved devices are not currently publishing any Web or TCP services you can use here.'
+                  ? 'Refresh to check your saved devices, or apply a service on this device.'
                   : 'Apply a service on this device, or save a device that can host one remotely.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
@@ -374,8 +371,8 @@ class _HomeOnboardingPanel extends GetView<FungiController> {
   }
 }
 
-class _StatusCard extends StatelessWidget {
-  const _StatusCard({
+class _RefreshError extends StatelessWidget {
+  const _RefreshError({
     required this.message,
     required this.actionLabel,
     required this.onPressed,
@@ -383,22 +380,17 @@ class _StatusCard extends StatelessWidget {
 
   final String message;
   final String actionLabel;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    return EnhancedCard(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(message, style: Theme.of(context).textTheme.bodyMedium),
-            const SizedBox(height: 12),
-            OutlinedButton(onPressed: onPressed, child: Text(actionLabel)),
-          ],
+    return Row(
+      children: [
+        Expanded(
+          child: Text(message, style: Theme.of(context).textTheme.bodySmall),
         ),
-      ),
+        TextButton(onPressed: onPressed, child: Text(actionLabel)),
+      ],
     );
   }
 }

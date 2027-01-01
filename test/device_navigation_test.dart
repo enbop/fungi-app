@@ -122,7 +122,10 @@ void main() {
       expect(find.text('Device already saved'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).first, 'desk-id');
       await tap(tester, find.text('Save device'));
-      expect(find.text('Offline · Last known services'), findsOneWidget);
+      // A newly added device has no cached services to show.
+      expect(find.text('Offline'), findsWidgets);
+      expect(find.text('No service list available.'), findsOneWidget);
+      expect(find.textContaining('Last known'), findsNothing);
       await tap(tester, find.byTooltip('Device details'));
       await tap(tester, find.text('Connection details'));
       expect(find.text('None'), findsOneWidget);
