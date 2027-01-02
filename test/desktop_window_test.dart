@@ -49,4 +49,128 @@ void main() {
       );
     },
   );
+
+  Display screen(String id, Rect work, Size size, {double scale = 1}) =>
+      Display(
+        id: id,
+        size: size,
+        visiblePosition: work.topLeft,
+        visibleSize: work.size,
+        scaleFactor: scale,
+      );
+
+  const mainArea = Rect.fromLTWH(0, 0, 1600, 860);
+  final primary = screen('primary', mainArea, const Size(1600, 900));
+  const full = Size(1280, 800);
+
+  for (final (edge, work, cursor) in const [
+    ('bottom', Rect.fromLTWH(1600, 0, 1280, 760), Offset(2200, 780)),
+    ('right', Rect.fromLTWH(-1280, 0, 1240, 800), Offset(-20, 400)),
+    ('top', Rect.fromLTWH(0, 940, 1280, 760), Offset(640, 920)),
+    ('left', Rect.fromLTWH(1640, 0, 1240, 800), Offset(1620, 400)),
+  ]) {
+    test('launch from a secondary $edge taskbar uses its work area', () {
+      for (final windows in [false, true]) {
+        // Windows measures size from the work origin, omitting top/left insets.
+        final omitted = windows && (edge == 'left' || edge == 'top');
+        final secondary = screen('secondary', work, omitted ? work.size : full);
+        final area = desktopWorkArea(
+          primary,
+          [primary, secondary],
+          cursor,
+          windowsScale: windows ? 1 : null,
+        );
+        expect(area, work);
+        expect(initialWindowBounds(area).center, work.center);
+      }
+    });
+  }
+
+  test('negative coordinates and shared edges respect screen bounds', () {
+    const work = Rect.fromLTWH(-1280, 0, 1240, 800);
+    final left = screen('left', work, full);
+    for (final displays in [
+      [primary, left],
+      [left, primary],
+    ]) {
+      for (final scale in [null, 1.0]) {
+        Rect select(double x, double y) => desktopWorkArea(
+          primary,
+          displays,
+          Offset(x, y),
+          windowsScale: scale,
+        );
+        expect(select(-40, 200), work);
+        expect(select(-1, 200), work);
+        expect(select(0, 200), mainArea);
+        expect(select(400, 880), mainArea);
+        expect(select(-5000, 0), mainArea);
+        expect(select(-200, -5000), mainArea);
+      }
+    }
+  });
+
+  test('a known Windows taskbar beats a nearer estimated inset', () {
+    const work = Rect.fromLTWH(1600, 0, 1240, 800);
+    const next = Rect.fromLTWH(2880, 0, 1280, 800);
+    final right = screen('right', work, full);
+    final other = screen('other', next, full);
+    for (final displays in [
+      [primary, right, other],
+      [other, right, primary],
+    ]) {
+      Rect select(double x) =>
+          desktopWorkArea(primary, displays, Offset(x, 400), windowsScale: 1);
+      expect(select(2879), work);
+      expect(select(2880), next);
+    }
+  });
+
+  test('choose the closest possible work area and fall back on ties', () {
+    const work = Rect.fromLTWH(1600, 0, 940, 800);
+    const size = Size(1000, 800);
+    final right = screen('right', work, size);
+    final other = screen('other', work.shift(const Offset(1000, 0)), size);
+    for (final displays in [
+      [primary, right, other],
+      [other, right, primary],
+    ]) {
+      Rect select(double x) =>
+          desktopWorkArea(primary, displays, Offset(x, 200));
+      expect(select(2570), mainArea);
+      expect(select(2550), work);
+    }
+  });
+
+  test('unknown geometry and incompatible scales disable estimates', () {
+    const work = Rect.fromLTWH(1600, 0, 1280, 760);
+    const cursor = Offset(1800, 780);
+    final secondary = screen('secondary', work, full);
+    for (final unknown in [
+      const Display(id: 'unknown', size: full, scaleFactor: 1),
+      screen('invalid', work, Size.zero),
+      screen('different', work, full, scale: 2),
+    ]) {
+      expect(
+        desktopWorkArea(primary, [primary, unknown], cursor, windowsScale: 1),
+        mainArea,
+      );
+      expect(
+        desktopWorkArea(
+          primary,
+          [primary, secondary, unknown],
+          cursor,
+          windowsScale: 1,
+        ),
+        mainArea,
+      );
+    }
+    expect(
+      desktopWorkArea(primary, [
+        primary,
+        secondary,
+      ], const Offset(double.nan, 0)),
+      mainArea,
+    );
+  });
 }

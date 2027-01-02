@@ -21,16 +21,70 @@ Rect desktopWorkArea(
 }) {
   Rect area(screens.Display d) =>
       (d.visiblePosition ?? Offset.zero) & (d.visibleSize ?? d.size);
+  final fallback = area(primary);
+  if (!cursor.isFinite) return fallback;
+  var canEstimate = true;
   for (final display in displays) {
-    // On Windows the cursor and setBounds use the window's DPI, while the
-    // work area uses the monitor's. Stay on the primary launch display when
-    // they differ rather than passing coordinates in the wrong units.
-    if (windowsScale != null && display.scaleFactor != windowsScale) continue;
-    if (display.visiblePosition != null && area(display).contains(cursor)) {
-      return area(display);
+    // The cursor and setBounds use the window DPI, but the work area uses
+    // the monitor DPI. Don't guess across incompatible coordinate spaces.
+    final work = area(display);
+    if (display.visiblePosition == null ||
+        !work.isFinite ||
+        work.isEmpty ||
+        (windowsScale != null && display.scaleFactor != windowsScale)) {
+      canEstimate = false;
+      continue;
+    }
+    if (work.contains(cursor)) return work;
+    if (display.visibleSize == null ||
+        !display.size.isFinite ||
+        display.size.isEmpty) {
+      canEstimate = false;
     }
   }
-  return area(primary);
+  if (!canEstimate) return fallback;
+
+  Rect? nearest;
+  var best = double.infinity;
+  for (final display in displays) {
+    final work = area(display);
+    final size = display.size;
+    final far = size.bottomRight(work.topLeft);
+    if (cursor.dx >= far.dx || cursor.dy >= far.dy) continue;
+
+    if (windowsScale != null) {
+      // On Windows screen_retriever 0.2.0 measures size from rcWork's
+      // origin to rcMonitor's bottom right. Only the primary starts at (0, 0).
+      if (work == fallback) {
+        if (cursor.dx >= 0 && cursor.dy >= 0) return fallback;
+        continue;
+      }
+      if (cursor.dx >= work.left && cursor.dy >= work.top) return work;
+    } else if (cursor.dx < work.right - size.width ||
+        cursor.dy < work.bottom - size.height) {
+      // Linux and macOS report full dimensions but not the full origin.
+      // Even placing the entire inset on the leading edge can't reach here.
+      continue;
+    }
+
+    final point = Offset(
+      cursor.dx.clamp(work.left, work.right),
+      cursor.dy.clamp(work.top, work.bottom),
+    );
+    final distance = (point - cursor).distanceSquared;
+    // Windows omits left/top insets. Reject gaps as large as a screen.
+    if (windowsScale != null &&
+        distance >= work.shortestSide * work.shortestSide) {
+      continue;
+    }
+    if (distance < best) {
+      nearest = work;
+      best = distance;
+    } else if (distance == best) {
+      nearest = null;
+    }
+  }
+  return nearest ?? fallback;
 }
 
 Future<void> positionDesktopWindow() async {
