@@ -42,7 +42,11 @@ def unedited(node, command):
 
 
 def authorize():
-    command, author = REQUESTS[CHANNEL]
+    comment, _, _ = check_request(*REQUESTS[CHANNEL], WORKFLOW)
+    return comment
+
+
+def check_request(command, author, workflow):
     env = os.environ
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
     issue, comment = event["issue"], event["comment"]
@@ -58,7 +62,7 @@ def authorize():
     run = api(f"actions/runs/{RUN}")
     require(run["id"] == RUN and run["run_attempt"] == 1 and run["head_sha"] == SHA
             and run["repository"]["id"] == run["head_repository"]["id"] == REPO_ID
-            and run["path"] == WORKFLOW and run["event"] == "issue_comment" and run["head_branch"] == "master"
+            and run["path"] == workflow and run["event"] == "issue_comment" and run["head_branch"] == "master"
             and identity(run["actor"]) == identity(run["triggering_actor"]) == author, "Wrong workflow run")
     current = api(f"issues/comments/{comment['id']}")
     number = issue["number"]
@@ -81,7 +85,7 @@ def authorize():
     require(branch["name"] == "master" and branch["commit"]["sha"] == SHA, "Master moved")
     if CHANNEL == "stable":
         require(branch.get("protected") is True, "Enable branch protection on master before using /release")
-    return comment["id"]
+    return comment["id"], pr, page
 
 
 def fetch(url):
@@ -241,7 +245,10 @@ def stable_notes(version):
 
 
 def plan():
-    comment = authorize()
+    return release_plan(authorize())
+
+
+def release_plan(comment):
     version, = re.findall(r"^version: (.+)$", Path("pubspec.yaml").read_text(), re.M)
     require(re.fullmatch(VERSION + r"\+[1-9][0-9]*", version), "Expected App version X.Y.Z+N")
     data = dict(repo=REPO, repo_id=REPO_ID, run_id=RUN, attempt=1, comment=comment, sha=SHA,
@@ -283,6 +290,10 @@ def package(target):
 
 
 def select():
+    return artifact_ids(CHANNEL)
+
+
+def artifact_ids(prefix):
     page = api(f"actions/runs/{RUN}/artifacts?per_page=100")
     ids = {}
     for artifact in page["artifacts"]:
@@ -292,7 +303,7 @@ def select():
                 and artifact["expired"] is False and artifact["size_in_bytes"] > 0
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]), "Wrong artifact provenance")
         ids[artifact["name"]] = str(int(artifact["id"]))
-    require(ids.keys() == {CHANNEL + "-" + t for t in TARGETS}
+    require(ids.keys() == {prefix + "-" + t for t in TARGETS}
             and len(ids) == len(set(ids.values())) == len(page["artifacts"]) == page["total_count"],
             "Expected just five stage artifacts")
     return ",".join(ids.values())

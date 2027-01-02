@@ -112,6 +112,33 @@ Stable builds must opt in explicitly:
 scripts/build_macos_dist.sh --channel stable
 ```
 
+### Check a stable build before release
+
+The repository owner can enable the read-only checks by setting the Actions
+variable `ENABLE_PREPARE_RELEASE` to `true` on the official repository. Leave
+it unset to keep the checks disabled. No signing or publishing secrets are
+required.
+
+After merging a versioned PR into protected `master`, wait for Tests on the
+merge commit. The authorized development account (`enbop-dev`) can then post
+`/prepare-release` as a new, unedited comment on that PR while it is still
+the tip of `master`. Both the PR head and the push must have passed all
+official Tests jobs on their first attempt. The stable Core pin, changelog,
+version and increasing Android build number must pass the release checks.
+
+Look for a successful **verify** job in **Prepare App release**. A skipped
+workflow does not count. The workflow checks Linux x64, macOS arm64 and x64,
+Windows x64 and Android arm64. Only five JSON reports are uploaded, each
+with the source, CI runs, Core snapshot and local package digest. Reports
+are publicly readable and expire after seven days. No application binaries
+are retained.
+
+These checks do not reserve a tag or authorize a release. The Android APK
+has no release signature, and signing changes its digest. The existing
+owner-only `/release` path still rebuilds, signs Android, checks the final
+packages and rechecks version availability including drafts. `/nightly` is
+unchanged. After fixing a failed check, post a new comment.
+
 ## AI assistance
 This project has primarily been developed with AI assistance, and its code is reviewed and tested by the maintainer.
 
