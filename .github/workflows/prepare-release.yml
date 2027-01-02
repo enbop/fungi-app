@@ -1,0 +1,141 @@
+name: Prepare App release
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+
+env:
+  DIST_CHANNEL: stable
+  PREPARE_ENABLED: ${{ vars.ENABLE_PREPARE_RELEASE }}
+
+jobs:
+  authorize:
+    if: >-
+      vars.ENABLE_PREPARE_RELEASE == 'true' &&
+      github.repository == 'enbop/fungi-app' && github.repository_id == '1106494929' &&
+      github.ref == 'refs/heads/master' && github.run_attempt == 1 &&
+      github.event.issue.pull_request && github.event.issue.state == 'closed' &&
+      github.actor_id == '274148099' && github.actor == 'enbop-dev' &&
+      github.event.comment.body == '/prepare-release'
+    runs-on: ubuntu-latest
+    outputs:
+      preparation: ${{ steps.resolve.outputs.preparation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: resolve
+        run: python3 -I .github/scripts/prepare_release.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.47.9'
+      - name: Check generated sources against the pinned Core proto
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler
+          flutter pub get --enforce-lockfile
+          dart pub global activate protoc_plugin 21.1.2
+          export PATH="$PATH:$HOME/.pub-cache/bin"
+          generated=lib/src/grpc/generated
+          protoc --dart_out=grpc:"$generated" -Ifungi-artifacts fungi-artifacts/fungi_daemon.proto
+          dart format "$generated"
+          status=$(git status --porcelain -- "$generated")
+          test -z "$status"
+
+  check:
+    needs: authorize
+    if: github.run_attempt == 1
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux-x86_64, os: ubuntu-22.04}
+          - {platform: macos-aarch64, os: macos-15}
+          - {platform: macos-x86_64, os: macos-15}
+          - {platform: windows-x86_64, os: windows-latest}
+          - {platform: android-aarch64, os: ubuntu-latest}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      PREPARATION: ${{ needs.authorize.outputs.preparation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: python -I .github/scripts/prepare_release.py install
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: matrix.platform == 'linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libayatana-appindicator3-dev
+      - if: runner.os == 'Windows'
+        run: |
+          if ! command -v unzip; then choco install unzip -y; fi
+          command -v unzip
+      - if: matrix.platform == 'android-aarch64'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.47.9'
+      - run: flutter pub get --enforce-lockfile
+      - if: matrix.platform != 'android-aarch64'
+        run: bash .github/scripts/build-desktop.sh
+      - if: matrix.platform == 'android-aarch64'
+        name: Build Android without release keys
+        run: |
+          test ! -e android/key.properties
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (set +o pipefail; yes | "$sdkmanager" --licenses)
+          "$sdkmanager" "build-tools;36.0.0"
+          scripts/build_android_dist.sh --channel stable --target-platform android-arm64
+      - run: python -I .github/scripts/prepare_release.py inspect
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-${{ matrix.platform }}
+          path: ${{ runner.temp }}/report.json
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: [authorize, check]
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    env:
+      PREPARATION: ${{ needs.authorize.outputs.preparation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: select
+        run: python3 -I .github/scripts/prepare_release.py select
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          artifact-ids: ${{ steps.select.outputs.ids }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/reports
+      - run: python3 -I .github/scripts/prepare_release.py summarize
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -206,13 +206,21 @@ def desktop(target, archive, channel, version):
     return files["core"], files["aot"]
 
 
-def android(archive, channel, version):
+def apk_tool(name, *args):
     tools = Path(os.environ["ANDROID_HOME"], "build-tools", "36.0.0")
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-    certs = subprocess.check_output([tools / "apksigner", "verify", "--print-certs", archive], text=True, env=env)
+    return subprocess.check_output([tools / name, *args], text=True, env=env)
+
+
+def android(archive, channel, version):
+    certs = apk_tool("apksigner", "verify", "--print-certs", archive)
     require(re.findall(r"^Signer #\d+ certificate SHA-256 digest: (\w+)$", certs, re.M) == [SIGNER],
             "Wrong Android signing certificate")
-    info = subprocess.check_output([tools / "aapt", "dump", "badging", archive], text=True, env=env)
+    return android_payload(archive, channel, version)
+
+
+def android_payload(archive, channel, version):
+    info = apk_tool("aapt", "dump", "badging", archive)
     package = "rs.fungi.fungi_app" + (".nightly" if channel == "nightly" else "")
     name, code = version.split("+")
     require(info.startswith(f"package: name='{package}' versionCode='{code}' versionName='{name}' "),
@@ -234,6 +242,10 @@ def android(archive, channel, version):
 def verify_bundle(target, archive, manifest):
     args = archive, manifest["channel"], manifest["version"]
     core, aot = android(*args) if target == ANDROID else desktop(target, *args)
+    verify_payload(target, core, aot, manifest)
+
+
+def verify_payload(target, core, aot, manifest):
     require(manifest["sha"][:12].encode() in aot, "Wrong Flutter build commit")
     source = manifest["core"]
     require(core_digest(target, core, source) == source["binaries"][target], "Embedded Core changed")
