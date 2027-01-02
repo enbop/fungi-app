@@ -520,8 +520,9 @@ class _WorkbenchState extends State<_Workbench> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   if (mode == _Mode.window &&
-                                      window!.width >= 880 &&
-                                      window!.height >= 480) ...[
+                                      DirectoryLayout.showsDetailsPane(
+                                        window!,
+                                      )) ...[
                                     DropdownButtonHideUnderline(
                                       child: DropdownButton<bool>(
                                         value: inlineDetails,

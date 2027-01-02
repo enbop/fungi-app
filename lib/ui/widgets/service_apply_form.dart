@@ -483,15 +483,12 @@ class _ServiceApplyFormState extends State<ServiceApplyForm> {
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final phone = size.width < 600 || size.height < 480;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final phone = PanelDialog.useFullscreen(context);
+    final colors = Theme.of(context).colorScheme;
     final unavailable =
         _peer.isNotEmpty &&
         !widget.targets.any((t) => t.id == _peer && t.available);
     final body = Column(
-      key: const ValueKey('apply-body'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         LayoutBuilder(
@@ -582,46 +579,23 @@ class _ServiceApplyFormState extends State<ServiceApplyForm> {
         child: Focus(
           autofocus: true,
           skipTraversal: true,
-          child: Dialog(
-            insetPadding: phone ? EdgeInsets.zero : const EdgeInsets.all(20),
-            constraints: phone
-                ? const BoxConstraints.expand()
-                : BoxConstraints(maxWidth: 560, maxHeight: size.height * .88),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(phone ? 0 : 20),
-            ),
-            backgroundColor: colors.surface,
-            clipBehavior: Clip.antiAlias,
+          child: PanelDialog(
+            maxWidth: 560,
+            fullscreen: phone,
             child: SafeArea(
               child: LayoutBuilder(
                 builder: (context, box) {
                   final compact =
                       box.maxHeight < 300 ||
                       MediaQuery.textScalerOf(context).scale(14) > 21;
-                  final header = Row(
-                    children: [
-                      if (phone)
-                        IconButton(
-                          tooltip: 'Close',
-                          onPressed: _busy ? null : _close,
-                          icon: const Icon(Icons.arrow_back),
-                        ),
-                      Expanded(
-                        child: Semantics(
-                          header: true,
-                          child: Text(
-                            'Add service',
-                            style: theme.textTheme.titleLarge,
-                          ),
-                        ),
-                      ),
-                      if (!phone)
-                        IconButton(
-                          tooltip: 'Close',
-                          onPressed: _busy ? null : _close,
-                          icon: const Icon(Icons.close),
-                        ),
-                    ],
+                  final header = PanelHeader(
+                    'Add service',
+                    leadingClose: phone,
+                    close: IconButton(
+                      tooltip: 'Close',
+                      onPressed: _busy ? null : _close,
+                      icon: Icon(phone ? Icons.arrow_back : Icons.close),
+                    ),
                   );
                   final submit = FilledButton(
                     key: const ValueKey('apply-submit'),
@@ -644,62 +618,60 @@ class _ServiceApplyFormState extends State<ServiceApplyForm> {
                           : 'Apply to Device',
                     ),
                   );
-                  final footer = Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Divider(height: 22),
-                      if (phone)
-                        submit
-                      else
-                        Wrap(
-                          alignment: WrapAlignment.end,
-                          spacing: 8,
-                          children: [
-                            TextButton(
-                              onPressed: _busy ? null : _close,
-                              child: const Text('Cancel'),
-                            ),
-                            submit,
-                          ],
-                        ),
-                    ],
+                  final footer = Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Divider(height: 22),
+                        if (phone)
+                          submit
+                        else
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 8,
+                            children: [
+                              TextButton(
+                                onPressed: _busy ? null : _close,
+                                child: const Text('Cancel'),
+                              ),
+                              submit,
+                            ],
+                          ),
+                      ],
+                    ),
                   );
                   final scroll = SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (compact) header,
-                        body,
+                        Padding(
+                          key: const ValueKey('apply-body'),
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                          child: body,
+                        ),
                         if (compact) footer,
                       ],
                     ),
                   );
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      phone ? 16 : 20,
-                      phone ? 4 : 12,
-                      phone ? 16 : 20,
-                      phone ? 14 : 16,
-                    ),
-                    child: Align(
-                      alignment: phone ? Alignment.topCenter : Alignment.center,
-                      heightFactor: 1,
-                      // Keep the same scrollable and editor when the keyboard
-                      // moves the header and actions into the scrollable area.
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (!compact) header,
-                          Flexible(
-                            key: const ValueKey('apply-scroll'),
-                            child: scroll,
-                          ),
-                          if (!compact) footer,
-                        ],
-                      ),
+                  return Align(
+                    alignment: phone ? Alignment.topCenter : Alignment.center,
+                    heightFactor: 1,
+                    // Keep the same scrollable and editor when the keyboard
+                    // moves the header and actions into the scrollable area.
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!compact) header,
+                        Flexible(
+                          key: const ValueKey('apply-scroll'),
+                          child: scroll,
+                        ),
+                        if (!compact) footer,
+                      ],
                     ),
                   );
                 },

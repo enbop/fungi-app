@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:fungi_app/preview/sample_network.dart';
 import 'package:fungi_app/preview/preview_workspace.dart';
 import 'package:fungi_app/ui/pages/theme/app_theme.dart';
+import 'package:fungi_app/ui/widgets/directory_layout.dart';
 
 part 'preview/preview_lab.dart';
 part 'preview/window_chrome.dart';

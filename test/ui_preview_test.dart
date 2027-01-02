@@ -7,6 +7,13 @@ import 'package:fungi_app/preview/sample_network.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
 
 void main() {
+  void compactWindow(WidgetTester tester) {
+    tester.view.physicalSize = const Size(680, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+  }
+
   testWidgets('mobile search stays aligned and keeps its touch area', (
     t,
   ) async {
@@ -134,7 +141,7 @@ void main() {
       find.byKey(const ValueKey('remote::demo-studio::Grafana')),
       findsOneWidget,
     );
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets(
     'desktop tree indents services and Tab opens the status menu with Enter',
@@ -186,11 +193,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byTooltip('Sort names ascending'), findsOneWidget);
     },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 
   testWidgets('cross-device search, simulated connection, back and reset', (
     tester,
   ) async {
+    compactWindow(tester);
     await tester.pumpWidget(const FungiPreview());
     await tester.enterText(find.byType(TextField), 'grafana');
     await tester.pumpAndSettle();
@@ -220,6 +229,7 @@ void main() {
   testWidgets(
     'shared details use sample actions and preserve favorites across updates',
     (tester) async {
+      compactWindow(tester);
       await tester.pumpWidget(const FungiPreview());
       expect(find.byType(ServiceDirectory), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'redis');
@@ -248,6 +258,7 @@ void main() {
   testWidgets('apply reviews the target and inserts the sample', (
     tester,
   ) async {
+    compactWindow(tester);
     await tester.pumpWidget(const FungiPreview());
     await tester.tap(find.text('All services'));
     await tester.pumpAndSettle();

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:fungi_app/app/build_info.dart';
 import 'package:fungi_app/app/controllers/fungi_controller.dart';
+import 'package:fungi_app/app/desktop_window.dart';
 import 'package:fungi_app/app/launch_at_login_manager.dart';
 import 'package:fungi_app/app/routes/app_pages.dart';
 import 'package:fungi_app/app/tray_manager.dart';
@@ -42,11 +43,10 @@ void main(List<String> args) async {
     Get.put(AppTrayManager());
 
     WindowOptions windowOptions = WindowOptions(
-      size: Size(600, 720),
-      center: true,
       skipTaskbar: launchToTrayOnStartup && Platform.isWindows,
     );
     windowManager.waitUntilReadyToShow(windowOptions, () async {
+      await positionDesktopWindow();
       await windowManager.setPreventClose(true);
 
       if (launchToTrayOnStartup) {

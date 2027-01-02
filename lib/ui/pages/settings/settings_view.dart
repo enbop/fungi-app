@@ -294,42 +294,20 @@ class SettingsPanel extends StatelessWidget {
   final double maxWidth;
 
   @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final content = Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              if (action != null) action!,
-              const CloseButton(),
-            ],
+  Widget build(BuildContext context) => PanelDialog(
+    maxWidth: maxWidth,
+    fullscreen: PanelDialog.useFullscreen(context),
+    child: LayoutBuilder(
+      builder: (context, box) => Column(
+        children: [
+          // Keep the log or relay list usable above the keyboard at large text sizes.
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: box.maxHeight / 2),
+            child: PanelHeader(title, action: action),
           ),
-        ),
-        const Divider(height: 1),
-        Expanded(child: body),
-      ],
-    );
-    if (size.width < 600 || size.height < 480) {
-      return Dialog.fullscreen(child: content);
-    }
-    return Dialog(
-      clipBehavior: Clip.antiAlias,
-      insetPadding: const EdgeInsets.all(20),
-      constraints: BoxConstraints(
-        maxWidth: maxWidth,
-        maxHeight: size.height * .88,
+          Expanded(child: body),
+        ],
       ),
-      child: content,
-    );
-  }
+    ),
+  );
 }

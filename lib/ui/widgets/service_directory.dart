@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'directory_layout.dart';
 import 'directory_overlays.dart';
 import 'service_directory_model.dart';
 import 'service_icon.dart';
@@ -74,6 +76,8 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final listScroll = ScrollController();
+  final treeTarget = GlobalKey();
+  String? treeSelection;
 
   // Only disambiguate labels when two devices share the same alias.
   late Set<String> duplicateNames = findDuplicateNames();
@@ -174,12 +178,21 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return AbsorbPointer(absorbing: confirming, child: buildDirectory(context));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest;
+        final padding = MediaQuery.paddingOf(context);
+        return AbsorbPointer(
+          absorbing: confirming,
+          child: buildDirectory(context, padding.deflateSize(size)),
+        );
+      },
+    );
   }
 
-  Widget buildDirectory(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final wide = size.width >= 880 && size.height >= 480;
+  Widget buildDirectory(BuildContext context, Size size) {
+    final wide = DirectoryLayout.showsSidebar(size);
+    final roomy = DirectoryLayout.showsDetailsPane(size);
     const mobileBarHeight = 68.0;
     final showDetail = selected != null && !devicesPage;
     final matches = searching
@@ -199,7 +212,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       });
     }
 
-    final sidePanel = wide && !widget.inlineDetails;
+    final sidePanel = roomy && !widget.inlineDetails;
     final colors = Theme.of(context).colorScheme;
     return CallbackShortcuts(
       bindings: {
@@ -220,14 +233,17 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
             child: Row(
               children: [
                 if (wide) ...[
-                  SizedBox(width: 236, child: tree(matches)),
-                  const VerticalDivider(width: 1),
+                  SizedBox(
+                    width: DirectoryLayout.sidebar,
+                    child: tree(matches),
+                  ),
+                  const VerticalDivider(width: DirectoryLayout.divider),
                 ],
                 Expanded(
                   key: const ValueKey("workspace"),
                   child: Column(
                     children: [
-                      viewHeader(wide),
+                      viewHeader(wide, roomy),
                       if (!wide && widget.compactStatus != null && devicesPage)
                         Align(
                           alignment: Alignment.centerLeft,
@@ -253,8 +269,13 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                                 ),
                               ),
                               if (sidePanel && showDetail) ...[
-                                const VerticalDivider(width: 1),
-                                SizedBox(width: 270, child: detail(selected!)),
+                                const VerticalDivider(
+                                  width: DirectoryLayout.divider,
+                                ),
+                                SizedBox(
+                                  width: DirectoryLayout.detail,
+                                  child: detail(selected!),
+                                ),
                               ],
                             ],
                           ],
@@ -423,8 +444,15 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                   searchFocus.unfocus();
                   setState(() {
                     selected = s;
+                    treeSelection = s.id;
                     devicesPage = false;
                     filter = 'All';
+                  });
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final target = treeTarget.currentContext;
+                    if (mounted && selected?.id == s.id && target != null) {
+                      Scrollable.ensureVisible(target);
+                    }
                   });
                 },
               ),
@@ -601,13 +629,20 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     return Color.lerp(colors.onSurfaceVariant, colors.onSurface, .2)!;
   }
 
+  double get toolbarTarget => switch (defaultTargetPlatform) {
+    TargetPlatform.android ||
+    TargetPlatform.iOS ||
+    TargetPlatform.fuchsia => 48,
+    _ => 40,
+  };
+
   Widget searchField(bool wide, {bool compact = false}) {
     final colors = Theme.of(context).colorScheme;
     final fill = colors.onSurface.withValues(alpha: 0.055);
     final radius = BorderRadius.circular(wide ? 8 : 12);
     // Narrow desktop windows already use compact Material spacing.
     final insetFill = !wide && Theme.of(context).visualDensity.vertical >= 0;
-    final buttonSize = wide ? 40.0 : (insetFill ? 48.0 : 44.0);
+    final buttonSize = wide ? toolbarTarget : (insetFill ? 48.0 : 44.0);
     final showOptions =
         searchGroup.hasFocus ||
         searching ||
@@ -650,7 +685,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           isDense: true,
           contentPadding: EdgeInsets.symmetric(vertical: wide ? 10 : 14),
           prefixIconConstraints: wide
-              ? const BoxConstraints.tightFor(width: 40, height: 40)
+              ? BoxConstraints.tightFor(width: 40, height: buttonSize)
               : narrow
               ? BoxConstraints.tightFor(width: 30, height: buttonSize)
               : null,
@@ -736,12 +771,18 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
         // When the details panel is open, drop redundant icons before
         // sacrificing labels. Keep room for typing, ID and Clear at all times.
         final factor = scale < 1 ? 1.0 : scale;
-        final labelsOnly = constraints.maxWidth < 2 * 96 * factor + 218;
-        final width = (labelsOnly ? 72.0 : 96.0) * factor;
+        final labelsOnly =
+            constraints.maxWidth <
+            2 * DirectoryLayout.filterWidth * factor + 218;
+        final width =
+            (labelsOnly
+                ? DirectoryLayout.labelWidth
+                : DirectoryLayout.filterWidth) *
+            factor;
         final iconsOnly = constraints.maxWidth < 2 * width + 196;
         final size = iconsOnly
-            ? const Size.square(40)
-            : Size(width, 40 + (scale > 1 ? 20 * (scale - 1) : 0));
+            ? Size.square(toolbarTarget)
+            : Size(width, toolbarTarget + (scale > 1 ? 20 * (scale - 1) : 0));
 
         Widget action({
           required String tooltip,
@@ -799,14 +840,16 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           children: [
             Flexible(
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
+                constraints: const BoxConstraints(
+                  maxWidth: DirectoryLayout.searchLimit,
+                ),
                 child: searchField(
                   true,
                   compact: constraints.maxWidth < 510 * scale,
                 ),
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: DirectoryLayout.filterGap),
             MenuAnchor(
               builder: (context, menu, child) => action(
                 tooltip:
@@ -835,7 +878,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                   ),
               ],
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: DirectoryLayout.sortGap),
             action(
               tooltip: descending
                   ? 'Sort names ascending'
@@ -875,7 +918,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
     return scope == null ? 'All services' : deviceLabel(scope!);
   }
 
-  Widget viewHeader(bool wide) {
+  Widget viewHeader(bool wide, bool roomy) {
     final theme = Theme.of(context);
     final picker = !wide && !devicesPage;
     final device = searching || devicesPage ? null : scope;
@@ -945,7 +988,8 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
               padding: const EdgeInsets.only(right: 8),
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxWidth: MediaQuery.textScalerOf(context).scale(14) > 18
+                  maxWidth:
+                      !roomy || MediaQuery.textScalerOf(context).scale(14) > 18
                       ? 150
                       : 254,
                 ),
@@ -1142,6 +1186,14 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       for (final s in remaining)
         serviceRow(s, wide: wide, sidePanel: sidePanel, idMatch: matches?[s]),
     ];
+    // A selection in the tree may be far outside the list's lazy viewport.
+    // Lay out just that row independently so it can be revealed immediately.
+    final target =
+        wide && !sidePanel && selected != null && selected!.id == treeSelection
+        ? entries.indexWhere(
+            (entry) => entry.key == ValueKey('row-$treeSelection'),
+          )
+        : -1;
     final refresh = widget.onRefresh;
     final list = CustomScrollView(
       controller: listScroll,
@@ -1165,7 +1217,7 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
                 children: [
                   Padding(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
+                      horizontal: DirectoryLayout.gutter,
                       vertical: 12,
                     ),
                     child: desktopToolbar(),
@@ -1201,7 +1253,20 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
           padding: wide
               ? const EdgeInsets.fromLTRB(16, 4, 16, 16)
               : const EdgeInsets.symmetric(horizontal: 18),
-          sliver: SliverList.list(children: entries),
+          sliver: target < 0
+              ? SliverList.list(children: entries)
+              : SliverMainAxisGroup(
+                  slivers: [
+                    SliverList.list(children: entries.sublist(0, target)),
+                    SliverToBoxAdapter(
+                      child: KeyedSubtree(
+                        key: treeTarget,
+                        child: entries[target],
+                      ),
+                    ),
+                    SliverList.list(children: entries.sublist(target + 1)),
+                  ],
+                ),
         ),
       ],
     );
@@ -1272,67 +1337,76 @@ class _ServiceDirectoryState extends State<ServiceDirectory>
       key: ValueKey('row-${s.id}'),
       // Keep ListTile's ink on its own hit area. The inline controls below
       // have separate targets and share the directory's plain background.
-      builder: (rowContext) => Material(
-        type: MaterialType.transparency,
-        child: AnimatedSize(
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-          alignment: Alignment.topCenter,
-          onEnd: () {
-            if (!expanded) return;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted && selected?.id == s.id) revealRow(rowContext);
-            });
-          },
-          child: Column(
-            children: [
-              Semantics(
-                expanded: isSelected,
-                child: ListTile(
-                  key: ValueKey(s.id),
-                  contentPadding: EdgeInsets.zero,
-                  minLeadingWidth: 10,
-                  horizontalTitleGap: 10,
-                  leading: statusLabel(s, compact: true),
-                  title: Text(
-                    s.name,
-                    style: const TextStyle(fontWeight: FontWeight.w500),
-                  ),
-                  subtitle: withIdMatch(
-                    Text(
-                      searching || favorites || scope == null
-                          ? [
-                              deviceLabel(s.device),
-                              ?s.device.serviceNote,
-                            ].join(' · ')
-                          : s.kind,
-                      style: !isSelected
-                          ? TextStyle(color: secondaryTextColor)
-                          : null,
-                    ),
-                    s.device.peer,
-                    idMatch,
-                  ),
-                  trailing: quickAction(s),
-                  selected: isSelected,
-                  onTap: () {
-                    searchFocus.unfocus();
-                    setState(() => selected = isSelected ? null : s);
-                  },
+      builder: (rowContext) {
+        final animate = !MediaQuery.disableAnimationsOf(rowContext);
+        void reveal() {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && selected?.id == s.id) revealRow(rowContext);
+          });
+        }
+
+        final content = Column(
+          children: [
+            Semantics(
+              expanded: isSelected,
+              child: ListTile(
+                key: ValueKey(s.id),
+                contentPadding: EdgeInsets.zero,
+                minLeadingWidth: 10,
+                horizontalTitleGap: 10,
+                leading: statusLabel(s, compact: true),
+                title: Text(
+                  s.name,
+                  style: const TextStyle(fontWeight: FontWeight.w500),
                 ),
+                subtitle: withIdMatch(
+                  Text(
+                    searching || favorites || scope == null
+                        ? [
+                            deviceLabel(s.device),
+                            ?s.device.serviceNote,
+                          ].join(' · ')
+                        : s.kind,
+                    style: !isSelected
+                        ? TextStyle(color: secondaryTextColor)
+                        : null,
+                  ),
+                  s.device.peer,
+                  idMatch,
+                ),
+                trailing: quickAction(s),
+                selected: isSelected,
+                onTap: () {
+                  searchFocus.unfocus();
+                  setState(() {
+                    treeSelection = null;
+                    selected = isSelected ? null : s;
+                  });
+                  if (!animate && !isSelected && !sidePanel) reveal();
+                },
               ),
-              if (expanded) detail(s, compact: true),
-              if (!wide || expanded)
-                Divider(
-                  height: 1,
-                  color: colors.outlineVariant.withValues(alpha: .6),
-                ),
-            ],
-          ),
-        ),
-      ),
+            ),
+            if (expanded) detail(s, compact: true),
+            if (!wide || expanded)
+              Divider(
+                height: 1,
+                color: colors.outlineVariant.withValues(alpha: .6),
+              ),
+          ],
+        );
+        return Material(
+          type: MaterialType.transparency,
+          child: animate
+              ? AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  alignment: Alignment.topCenter,
+                  onEnd: expanded ? reveal : null,
+                  child: content,
+                )
+              : content,
+        );
+      },
     );
   }
 
