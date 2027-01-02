@@ -93,6 +93,93 @@ Future<bool> showDiscardChanges(BuildContext context) =>
       destructive: true,
     );
 
+/// Keep the same dialog subtree when a full-screen form becomes a floating
+/// panel so that an active text field keeps its focus and selection.
+class PanelDialog extends StatelessWidget {
+  const PanelDialog({
+    super.key,
+    required this.maxWidth,
+    required this.child,
+    this.fullscreen = false,
+  });
+
+  final double maxWidth;
+  final Widget child;
+  final bool fullscreen;
+
+  static bool useFullscreen(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.width < 600 || size.height < 480;
+  }
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    insetPadding: fullscreen ? EdgeInsets.zero : const EdgeInsets.all(20),
+    constraints: fullscreen
+        ? const BoxConstraints.expand()
+        : BoxConstraints(
+            maxWidth: maxWidth,
+            maxHeight: MediaQuery.sizeOf(context).height * .88,
+          ),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(fullscreen ? 0 : 16),
+    ),
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
+}
+
+class PanelHeader extends StatelessWidget {
+  const PanelHeader(
+    this.title, {
+    super.key,
+    this.action,
+    this.close = const CloseButton(),
+    this.leadingClose = false,
+  });
+
+  final String title;
+  final Widget? action;
+  final Widget close;
+  final bool leadingClose;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Flexible(
+        child: Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(
+            leadingClose ? 6 : 16,
+            6,
+            leadingClose ? 16 : 6,
+            6,
+          ),
+          child: Row(
+            children: [
+              if (leadingClose) close,
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(
+                    title,
+                    style: Theme.of(context).textTheme.titleLarge,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+              ?action,
+              if (!leadingClose) close,
+            ],
+          ),
+        ),
+      ),
+      const Divider(height: 1),
+    ],
+  );
+}
+
 /// Compact screens use all the space above the keyboard. A long form can
 /// grow into that space without changing routes or losing input.
 Future<T?> showDirectoryPanel<T>(
@@ -104,12 +191,7 @@ Future<T?> showDirectoryPanel<T>(
   if (MediaQuery.sizeOf(context).width >= 600) {
     return showDialog<T>(
       context: context,
-      builder: (_) => Dialog(
-        insetPadding: const EdgeInsets.all(20),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        clipBehavior: Clip.antiAlias,
-        child: SizedBox(width: 424, child: child),
-      ),
+      builder: (_) => PanelDialog(maxWidth: 424, child: child),
     );
   }
   return showModalBottomSheet<T>(
@@ -144,48 +226,36 @@ class DirectoryPanel extends StatelessWidget {
             action != null &&
             constraints.maxHeight >=
                 120 + MediaQuery.textScalerOf(context).scale(48);
-        final inset = MediaQuery.sizeOf(context).width < 600 ? 16.0 : 20.0;
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Flexible(
               child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(inset, 8, inset, pin ? 12 : 16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Semantics(
-                            header: true,
-                            child: Text(
-                              title,
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: 'Close',
-                          onPressed: () => Navigator.maybePop(context),
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
+                    PanelHeader(title),
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(16, 12, 16, pin ? 12 : 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ...children,
+                          if (!pin && action != null) ...[
+                            const SizedBox(height: 12),
+                            action!,
+                          ],
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 4),
-                    ...children,
-                    if (!pin && action != null) ...[
-                      const SizedBox(height: 12),
-                      action!,
-                    ],
                   ],
                 ),
               ),
             ),
             if (pin)
               Padding(
-                padding: EdgeInsets.fromLTRB(inset, 0, inset, 16),
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: action,
               ),
           ],

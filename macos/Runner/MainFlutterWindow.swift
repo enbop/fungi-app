@@ -50,10 +50,41 @@ class MainFlutterWindow: NSWindow {
     self.setFrame(windowFrame, display: true)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
+    configureDesktopWindowChannel(with: flutterViewController)
     configureDockChannel(with: flutterViewController)
     configureLaunchAtLoginChannel(with: flutterViewController)
 
     super.awakeFromNib()
+  }
+
+  private func configureDesktopWindowChannel(with controller: FlutterViewController) {
+    let channel = FlutterMethodChannel(
+      name: "fungi_app/desktop_window",
+      binaryMessenger: controller.engine.binaryMessenger
+    )
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "getLaunchWorkArea" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+
+      let screens = NSScreen.screens
+      guard let primary = screens.first else {
+        result(nil)
+        return
+      }
+      // Hit-test the full frame, including the Dock and menu bar, in AppKit points.
+      let cursor = NSEvent.mouseLocation
+      let screen = screens.first { NSMouseInRect(cursor, $0.frame, false) } ?? primary
+      let work = screen.visibleFrame
+      result([
+        "primaryHeight": primary.frame.height,
+        "minX": work.minX,
+        "maxY": work.maxY,
+        "width": work.width,
+        "height": work.height,
+      ])
+    }
   }
 
   private func configureDockChannel(with controller: FlutterViewController) {

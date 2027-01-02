@@ -10,6 +10,7 @@ import 'package:fungi_app/main.dart';
 import 'package:fungi_app/ui/widgets/home_shell.dart';
 import 'package:fungi_app/src/grpc/generated/fungi_daemon.pb.dart';
 import 'package:fungi_app/ui/pages/home/dashboard_page.dart';
+import 'package:fungi_app/ui/widgets/directory_layout.dart';
 import 'package:fungi_app/ui/widgets/service_directory.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
@@ -179,8 +180,15 @@ void main() {
       final directory = find.byType(ServiceDirectory);
       expect(tester.widget<ServiceDirectory>(directory).services, hasLength(3));
       expect(find.text('cache'), findsNWidgets(3));
-      expect(find.text('Home · first'), findsOneWidget);
-      expect(find.text('Home · second'), findsOneWidget);
+      for (final peer in ['first', 'second']) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('remote::$peer::cache')),
+            matching: find.text('Home · $peer'),
+          ),
+          findsOneWidget,
+        );
+      }
       await tester.tap(find.byKey(const ValueKey('remote::second::cache')));
       await tester.pumpAndSettle();
       expect(find.text('Stop').hitTestable(), findsOneWidget);
@@ -1173,6 +1181,146 @@ void main() {
       },
     );
   }
+
+  testWidgets('the sidebar and detail pane appear independently on resize', (
+    t,
+  ) async {
+    const width = DirectoryLayout.sidebarThreshold;
+    await home(t, width - 1);
+    final tree = find.byKey(const ValueKey('branch-remote::second'));
+    final details = find.byKey(const ValueKey('details-$id'));
+    expect(tree, findsNothing);
+    await tap(t, row);
+    Future<void> resize(Size size) async {
+      t.view.physicalSize = size;
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(details, findsOneWidget);
+    }
+
+    await resize(const Size(width, 720));
+    expect(tree.hitTestable(), findsOneWidget);
+    expect(t.getSize(find.byType(TextField)).width, greaterThanOrEqualTo(232));
+    expect(t.getTopLeft(details).dy, greaterThan(t.getTopLeft(row).dy));
+    await resize(const Size(880, 720));
+    expect(t.getTopLeft(details).dx, greaterThan(t.getTopRight(row).dx));
+    await resize(const Size(800, 620));
+    expect(tree, findsOneWidget);
+    expect(t.getTopLeft(details).dy, greaterThan(t.getTopLeft(row).dy));
+    await resize(const Size(844, 390));
+    expect(tree, findsNothing);
+    await resize(const Size(390, 844));
+    expect(tree, findsNothing);
+  });
+
+  testWidgets(
+    'large text, display cutouts and search at the sidebar boundary',
+    (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await home(t, DirectoryLayout.sidebarThreshold);
+      final tree = find.byKey(const ValueKey('branch-remote::second'));
+      expect(tree, findsOneWidget);
+      await tap(t, tree);
+      expect(find.byTooltip('Device details').hitTestable(), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
+      await t.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await t.sendKeyEvent(LogicalKeyboardKey.keyK);
+      await t.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await t.pumpAndSettle();
+      final field = find.byType(TextField);
+      expect(t.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      await t.enterText(field, 'cache');
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Search options').hitTestable(), findsOneWidget);
+      expect(
+        find.byTooltip('Sort names descending').hitTestable(),
+        findsOneWidget,
+      );
+      expect(t.getSize(find.byType(EditableText)).width, greaterThan(48));
+      t.view.padding = const FakeViewPadding(left: 24);
+      addTearDown(t.view.resetPadding);
+      await t.pumpAndSettle();
+      expect(tree, findsNothing);
+      expect(t.widget<TextField>(field).controller!.text, 'cache');
+      expect(row.hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'selecting an offscreen tree service reveals its inline details',
+    (t) async {
+      final c = await home(t, 800);
+      t.view.physicalSize = const Size(800, 620);
+      c.peerDeviceServices['second'] = [
+        for (var i = 0; i < 40; i++)
+          LocalServiceView.fromJson({
+            'name': 'service-${i.toString().padLeft(2, '0')}',
+            'running': true,
+          }),
+      ];
+      await t.pumpAndSettle();
+      await tap(t, find.byTooltip('Expand Home'));
+      final tree = find.byType(ListView);
+      Future<void> select(String name, double delta) async {
+        final entry = find.descendant(of: tree, matching: find.text(name));
+        await t.scrollUntilVisible(
+          entry,
+          delta,
+          scrollable: find.descendant(
+            of: tree,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        await t.pumpAndSettle();
+        await tap(t, entry);
+        final item = find.byKey(ValueKey('remote::second::$name'));
+        expect(item.hitTestable(), findsOneWidget);
+        expect(
+          t.getTopLeft(item).dy,
+          greaterThan(t.getBottomLeft(find.byType(TextField)).dy),
+        );
+        expect(
+          find.byTooltip('Collapse details').hitTestable(),
+          findsOneWidget,
+        );
+      }
+
+      await select('service-39', 240);
+      await select('service-00', -240);
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await t.enterText(find.byType(TextField), 'service-');
+      await t.pumpAndSettle();
+      await select('service-30', 240);
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        'service-',
+      );
+    },
+  );
+
+  testWidgets('tablet directory controls keep their touch targets', (t) async {
+    await home(t, 768);
+    await t.enterText(find.byType(TextField), 'cache');
+    await t.pumpAndSettle();
+    for (final label in [
+      'Clear search',
+      'Search options',
+      'Filter by status · All statuses',
+      'Sort names descending',
+    ]) {
+      final control = find.byTooltip(label);
+      expect(
+        t.getSize(control).shortestSide,
+        greaterThanOrEqualTo(48),
+        reason: label,
+      );
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('resizing the workspace retains the scroll position', (
     tester,
