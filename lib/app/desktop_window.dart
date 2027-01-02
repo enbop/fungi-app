@@ -1,6 +1,8 @@
 import 'dart:io' show Platform;
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:fungi_app/ui/widgets/directory_layout.dart';
 import 'package:screen_retriever/screen_retriever.dart' as screens;
@@ -62,7 +64,7 @@ Rect desktopWorkArea(
       if (cursor.dx >= work.left && cursor.dy >= work.top) return work;
     } else if (cursor.dx < work.right - size.width ||
         cursor.dy < work.bottom - size.height) {
-      // Linux and macOS report full dimensions but not the full origin.
+      // Linux reports full dimensions but not the full origin.
       // Even placing the entire inset on the leading edge can't reach here.
       continue;
     }
@@ -87,20 +89,39 @@ Rect desktopWorkArea(
   return nearest ?? fallback;
 }
 
+Future<Rect?> _launchWorkArea() async {
+  if (defaultTargetPlatform == TargetPlatform.macOS) {
+    // screen_retriever can use different Y origins for the mouse and screens.
+    // window_manager expects a top-left offset from the primary screen.
+    const channel = MethodChannel('fungi_app/desktop_window');
+    final work = await channel.invokeMethod<Object?>('getLaunchWorkArea');
+    if (work case {
+      'primaryHeight': double primaryHeight,
+      'minX': double left,
+      'maxY': double maxY,
+      'width': double width,
+      'height': double height,
+    }) {
+      return Rect.fromLTWH(left, primaryHeight - maxY, width, height);
+    }
+    return null;
+  }
+
+  final screen = screens.screenRetriever;
+  return desktopWorkArea(
+    await screen.getPrimaryDisplay(),
+    await screen.getAllDisplays(),
+    await screen.getCursorScreenPoint(),
+    windowsScale: Platform.isWindows
+        ? windowManager.getDevicePixelRatio()
+        : null,
+  );
+}
+
 Future<void> positionDesktopWindow() async {
   try {
-    final screen = screens.screenRetriever;
-    final primary = await screen.getPrimaryDisplay();
-    final displays = await screen.getAllDisplays();
-    final area = desktopWorkArea(
-      primary,
-      displays,
-      await screen.getCursorScreenPoint(),
-      windowsScale: Platform.isWindows
-          ? windowManager.getDevicePixelRatio()
-          : null,
-    );
-    if (area.isFinite && area.shortestSide > 64) {
+    final area = await _launchWorkArea();
+    if (area != null && area.isFinite && area.shortestSide > 64) {
       // Set both together so centering never reads the old window size.
       await windowManager.setBounds(initialWindowBounds(area));
     }

@@ -1,5 +1,4 @@
-import 'dart:ui' show Offset, Rect, Size;
-
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fungi_app/app/desktop_window.dart';
 import 'package:fungi_app/ui/widgets/directory_layout.dart';
@@ -20,6 +19,69 @@ void main() {
     expect(DirectoryLayout.showsSidebar(fitted.size), isTrue);
     expect(DirectoryLayout.showsDetailsPane(fitted.size), isFalse);
   });
+
+  testWidgets(
+    'macOS converts the selected AppKit work area to primary-relative points',
+    (tester) async {
+      const desktop = MethodChannel('fungi_app/desktop_window');
+      const window = MethodChannel('window_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('dev.leanflutter.plugins/screen_retriever'),
+        (call) async => fail('macOS must use one AppKit screen snapshot'),
+      );
+      Map<String, double>? work;
+      final bounds = <Rect>[];
+      messenger.setMockMethodCallHandler(desktop, (call) async {
+        expect(call.method, 'getLaunchWorkArea');
+        return work;
+      });
+      messenger.setMockMethodCallHandler(window, (call) async {
+        expect(call.method, 'setBounds');
+        final args = call.arguments;
+        bounds.add(
+          Rect.fromLTWH(args['x'], args['y'], args['width'], args['height']),
+        );
+        return null;
+      });
+
+      // AppKit uses points, even when the displays have different backing scales.
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final scale in [1.0, 2.0]) {
+        tester.view.devicePixelRatio = scale;
+        for (final (left, top, width, height, center) in const [
+          // A 900-point display below the primary, with a 24-point menu
+          // bar and a 40-point bottom Dock.
+          (0.0, -24.0, 1600.0, 836.0, Offset(800, 1342)),
+          (0.0, 1776.0, 1600.0, 836.0, Offset(800, -458)),
+          // A left-hand display with its Dock on the outer edge.
+          (-1560.0, 876.0, 1560.0, 876.0, Offset(-780, 462)),
+          (1600.0, 876.0, 1600.0, 876.0, Offset(2400, 462)),
+          (0.0, 876.0, 1600.0, 836.0, Offset(800, 442)),
+        ]) {
+          work = {
+            'primaryHeight': 900,
+            'minX': left,
+            'maxY': top,
+            'width': width,
+            'height': height,
+          };
+          await positionDesktopWindow();
+          expect(
+            bounds.single,
+            Rect.fromCenter(center: center, width: 1112, height: 720),
+          );
+          bounds.clear();
+        }
+      }
+
+      // An unavailable screen must leave the native window alone.
+      work = null;
+      await positionDesktopWindow();
+      expect(bounds, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
 
   test(
     'mixed-DPI Windows displays keep the window in its launch coordinates',
